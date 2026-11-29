@@ -58,6 +58,7 @@ import {
   MessageCircle,
   Trophy,
   Baby,
+  Copy,
 } from "lucide-react";
 
 // סכומי האישורים לאולם: מנות בתשלום (מגיל 5 ומעלה) ותינוקות/ילדים עד גיל 5
@@ -97,6 +98,10 @@ import {
 import { CLAY_PAGE_HEX } from "../lib/colors";
 import { isAllowedImageType } from "../lib/imageUtils";
 import { buildInviteLink } from "../lib/rsvpLink";
+import {
+  buildGeneralInviteMessage,
+  buildWhatsAppSendUrl,
+} from "../lib/rsvpMessage";
 import {
   SCHEDULE_FIELDS,
   getScheduleTime,
@@ -209,6 +214,7 @@ const Admin = () => {
 
   const [copiedEventId, setCopiedEventId] = useState(null);
   const [copiedInviteId, setCopiedInviteId] = useState(null);
+  const [copiedInviteMessageId, setCopiedInviteMessageId] = useState(null);
 
   const { showToast } = useToast();
   const seatingFileInputRef = useRef(null);
@@ -605,6 +611,19 @@ const Admin = () => {
       setTimeout(() => setCopiedInviteId(null), 2000);
     } catch (err) {
       alert("הקישור הוא: " + url);
+    }
+  };
+  // ההודעה המלאה (שם האירוע, פרטים, קישור ועזרה לקישור לא לחיץ) — למי שמזמין
+  // ממספר שלא שמור אצל האורחים. event הוא שורת האירוע מהרשימה.
+  const inviteMessageFor = (event) =>
+    buildGeneralInviteMessage({ event, origin: window.location.origin });
+  const copyInviteMessage = async (event) => {
+    try {
+      await navigator.clipboard.writeText(inviteMessageFor(event));
+      setCopiedInviteMessageId(event.id);
+      setTimeout(() => setCopiedInviteMessageId(null), 2000);
+    } catch {
+      showToast("לא ניתן להעתיק", "error");
     }
   };
 
@@ -1535,6 +1554,27 @@ const Admin = () => {
                       )}{" "}
                       הזמנה
                     </button>
+                    <button
+                      onClick={() => copyInviteMessage(event)}
+                      className={`min-h-11 py-2 rounded-xl transition-all border flex justify-center items-center gap-2 text-sm font-bold ${copiedInviteMessageId === event.id ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-clay-surface border-clay-line text-slate-600 hover:border-clay-ink hover:text-clay-ink"}`}
+                      title="העתק הודעת הזמנה מלאה לשליחה"
+                    >
+                      {copiedInviteMessageId === event.id ? (
+                        <Check size={16} />
+                      ) : (
+                        <Copy size={16} />
+                      )}{" "}
+                      הודעה
+                    </button>
+                    <a
+                      href={buildWhatsAppSendUrl(null, inviteMessageFor(event))}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-11 py-2 rounded-xl transition-all flex justify-center items-center gap-2 text-sm font-bold bg-emerald-700 text-white hover:bg-emerald-800"
+                      title="שליחת הודעת ההזמנה בוואטסאפ"
+                    >
+                      <MessageCircle size={16} /> וואטסאפ
+                    </a>
                   </div>
                 </div>
               ))
@@ -2868,6 +2908,8 @@ const Admin = () => {
             name: formData.name,
             event_date: formData.event_date,
             location: formData.location,
+            // אותו נרמול כמו בשמירה, כדי שהקוד בהודעה יהיה הקוד שנשמר.
+            short_code: (formData.short_code || "").trim().toUpperCase(),
             design_config: formData.design_config,
           }}
           onClose={() => setIsGuestListOpen(false)}

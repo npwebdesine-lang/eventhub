@@ -27,7 +27,10 @@ import {
   UNDER_5_DIETARY,
 } from "../lib/dietary";
 import { parseGuestFile, isValidGuestRow } from "../lib/guestImport";
-import { buildRsvpMessage } from "../lib/rsvpMessage";
+import {
+  buildMagicLinkMessage,
+  buildWhatsAppSendUrl,
+} from "../lib/rsvpMessage";
 import { useToast } from "./Toast";
 
 // ניהול רשימת מוזמנים + "קישורי קסם" לוואטסאפ.
@@ -103,13 +106,6 @@ export const toWhatsAppPhone = (phone) => {
   return null;
 };
 
-// קישור שליחה עם טקסט מוכן. מכוון: api.whatsapp.com/send ולא wa.me.
-// wa.me מפנה (302) ל-api.whatsapp.com ובדרך מקלקל אימוג'י: תו של 4 בתים
-// כמו 💍 (%F0%9F%92%8D) יוצא מההפניה כ-%EF%BF%BD — סימן השאלה "�". הקידוד
-// שלנו תקין; הפנייה ישירה ליעד של ההפניה פשוט מדלגת על השלב שמקלקל.
-const buildWhatsAppSendUrl = (waPhone, text) =>
-  `https://api.whatsapp.com/send?phone=${waPhone}&text=${encodeURIComponent(text)}`;
-
 // "שם, טלפון, כמות" בכל שורה. טלפון וכמות אופציונליים.
 export const parseGuestLines = (text) => {
   const valid = [];
@@ -182,8 +178,8 @@ const ColumnGroup = () => (
 const TABLE_CLASS =
   "w-full table-fixed border-separate border-spacing-y-2 text-right";
 
-// eventDetails: { name, event_date, location, design_config } — לפרטים בהודעת קישור
-// הקסם (lib/rsvpMessage.js).
+// eventDetails: { name, event_date, location, short_code, design_config } —
+// לפרטים ולקוד האירוע בהודעת קישור הקסם (lib/rsvpMessage.js).
 export default function GuestListManager({ eventId, eventDetails, onClose }) {
   const eventName = eventDetails?.name;
   const { showToast } = useToast();
@@ -556,7 +552,7 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
   const copyMessage = async (guest) => {
     try {
       await navigator.clipboard.writeText(
-        buildRsvpMessage(guest, eventDetails, origin),
+        buildMagicLinkMessage({ event: eventDetails, guest, origin }),
       );
       showToast("ההודעה הועתקה", "success");
     } catch {
@@ -744,7 +740,7 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
             <a
               href={buildWhatsAppSendUrl(
                 waPhone,
-                buildRsvpMessage(guest, eventDetails, origin),
+                buildMagicLinkMessage({ event: eventDetails, guest, origin }),
               )}
               target="_blank"
               rel="noopener noreferrer"
@@ -873,7 +869,12 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
                   <a
                     href={buildWhatsAppSendUrl(
                       waPhone,
-                      buildRsvpMessage(primary, eventDetails, origin),
+                      buildMagicLinkMessage({
+                        event: eventDetails,
+                        guest: primary,
+                        groupNames: members.map((m) => m.guest_name),
+                        origin,
+                      }),
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
