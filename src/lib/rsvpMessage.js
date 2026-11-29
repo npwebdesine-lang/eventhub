@@ -11,8 +11,6 @@ import { buildInviteLink, buildRsvpLink } from "./rsvpLink";
 //   1. פותחות בשם האירוע — האורח יודע ממי ההודעה לפני שהוא רואה קישור.
 //   2. מסבירות מה לעשות כשהקישור לא לחיץ: וואטסאפ משבית קישורים ממספר לא
 //      שמור עד שעונים להודעה.
-//   3. מציעות קוד אירוע (events.short_code) למי שלא רוצה ללחוץ על קישור —
-//      מוזן במסך הכניסה של האתר (ScanQR). בלי קוד השורה נשמטת.
 //
 // קישור הקסם הוא "צפייה ועדכון" בלי סטטוס: הוא פותח את ההזמנה האישית, ושם
 // האורח מאשר/מבטל, משנה כמות ובוחר מנה. קישור עם ?s=1 היה מאשר הגעה כבר
@@ -56,9 +54,6 @@ const joinHebrewNames = (names) => {
   return `${list.slice(0, -1).join(", ")} ו${list[list.length - 1]}`;
 };
 
-// הקוד שהאורחים מזינים במסך הכניסה (ScanQR מחפש לפי events.short_code).
-const getGuestCode = (event) => clean(event?.short_code);
-
 // שורת הזיהוי, ואחריה פרטי האירוע. כל שורת פרט נשמטת כשאין לה ערך, בלי
 // להשאיר שורה ריקה או "**" יתום.
 const buildHeader = (event) => {
@@ -82,22 +77,13 @@ const buildHeader = (event) => {
   };
 };
 
-// מה שבא מיד אחרי הקישור: פתרון לקישור לא לחיץ, וקוד אירוע כשיש.
-const buildLinkFallbacks = (event) => {
-  const guestCode = getGuestCode(event);
-  return [
-    "",
-    '💡 *הקישור לא לחיץ?* (קורה בוואטסאפ כשהמספר לא שמור אצלכם) — פשוט השיבו להודעה במילה *"מזל טוב"* והקישור ייפתח מיד!',
-    ...(guestCode
-      ? [
-          "",
-          `🔑 *מעדיפים לא ללחוץ על קישורים?* היכנסו לאתר Eventick והזינו קוד אירוע: *${guestCode}*`,
-        ]
-      : []),
-  ];
-};
+// מה שבא מיד אחרי הקישור: פתרון לקישור לא לחיץ.
+const LINK_FALLBACK = [
+  "",
+  '💡 *הקישור לא לחיץ?* (קורה בוואטסאפ כשהמספר לא שמור אצלכם) — פשוט השיבו להודעה במילה *"מזל טוב"* והקישור ייפתח מיד!',
+];
 
-// event: { name, event_date, location, short_code, design_config }
+// event: { name, event_date, location, design_config }
 // guest: האורח (או החבר הראשון בחבורה) — ממנו נבנה הקישור.
 // groupNames: שמות כל בני החבורה לפנייה; ברירת המחדל — שם האורח.
 // magicUrl: אופציונלי; בלעדיו נבנה מ-origin + guest.id.
@@ -125,13 +111,13 @@ export const buildMagicLinkMessage = ({
     "",
     "💌 *לצפייה בהזמנה האישית ועדכון פרטים לחצו כאן:*",
     url,
-    ...buildLinkFallbacks(event),
+    ...LINK_FALLBACK,
     "",
     "מחכים לראותכם ברחבה! 🥂💃🕺",
   ].join("\n");
 };
 
-// event: { id, name, event_date, location, short_code, design_config }
+// event: { id, name, event_date, location, design_config }
 // inviteUrl: אופציונלי; בלעדיו נבנה מ-origin + event.id.
 export const buildGeneralInviteMessage = ({ event, inviteUrl, origin }) => {
   const { senderLine, details } = buildHeader(event);
@@ -145,7 +131,7 @@ export const buildGeneralInviteMessage = ({ event, inviteUrl, origin }) => {
     "",
     "💌 *לצפייה בהזמנה ולאישור הגעה לחצו כאן:*",
     url,
-    ...buildLinkFallbacks(event),
+    ...LINK_FALLBACK,
     "",
     "מחכים לראותכם ברחבה! 💃🕺",
   ].join("\n");

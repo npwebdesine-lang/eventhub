@@ -178,8 +178,8 @@ const ColumnGroup = () => (
 const TABLE_CLASS =
   "w-full table-fixed border-separate border-spacing-y-2 text-right";
 
-// eventDetails: { name, event_date, location, short_code, design_config } —
-// לפרטים ולקוד האירוע בהודעת קישור הקסם (lib/rsvpMessage.js).
+// eventDetails: { name, event_date, location, design_config } — לפרטים בהודעת
+// קישור הקסם (lib/rsvpMessage.js).
 export default function GuestListManager({ eventId, eventDetails, onClose }) {
   const eventName = eventDetails?.name;
   const { showToast } = useToast();

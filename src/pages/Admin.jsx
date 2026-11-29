@@ -2908,8 +2908,6 @@ const Admin = () => {
             name: formData.name,
             event_date: formData.event_date,
             location: formData.location,
-            // אותו נרמול כמו בשמירה, כדי שהקוד בהודעה יהיה הקוד שנשמר.
-            short_code: (formData.short_code || "").trim().toUpperCase(),
             design_config: formData.design_config,
           }}
           onClose={() => setIsGuestListOpen(false)}
