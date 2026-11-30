@@ -178,6 +178,19 @@ const ColumnGroup = () => (
 const TABLE_CLASS =
   "w-full table-fixed border-separate border-spacing-y-2 text-right";
 
+// חיבור שפג מגיע בשתי צורות: טוקן שפג תוקפו חוזר כ-401 (PGRST301/303), ובלי
+// טוקן בכלל הבקשה יוצאת כ-anon — ואז RLS מסנן עדכון/מחיקה ל-0 שורות בלי שום
+// שגיאה, וה-UI היה מציג "נשמר". לכן כל כתיבה בודקת שורות שנגעו בהן, ובכישלון
+// בודקים מול הסשן אם הסיבה היא החיבור.
+const SESSION_EXPIRED_MESSAGE = "החיבור פג — התחברו מחדש כדי לשמור שינויים";
+const writeFailureMessage = async ({ error, status } = {}, fallback) => {
+  if (status === 401 || /^PGRST30[1-3]$/.test(error?.code ?? "")) {
+    return SESSION_EXPIRED_MESSAGE;
+  }
+  const { data } = await supabase.auth.getSession();
+  return data?.session ? fallback : SESSION_EXPIRED_MESSAGE;
+};
+
 // eventDetails: { name, event_date, location, design_config } — לפרטים בהודעת
 // קישור הקסם (lib/rsvpMessage.js).
 export default function GuestListManager({ eventId, eventDetails, onClose }) {
@@ -290,7 +303,10 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
       fetchGuests();
     } catch (error) {
       console.error(error);
-      showToast("שמירת המוזמנים נכשלה", "error");
+      showToast(
+        await writeFailureMessage({ error }, "שמירת המוזמנים נכשלה"),
+        "error",
+      );
     } finally {
       setImporting(false);
     }
@@ -417,7 +433,10 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
       fetchGuests();
     } catch (error) {
       console.error(error);
-      showToast("תקלה בייבוא המוזמנים", "error");
+      showToast(
+        await writeFailureMessage({ error }, "תקלה בייבוא המוזמנים"),
+        "error",
+      );
     } finally {
       setImporting(false);
     }
@@ -508,13 +527,14 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
     setGuests((prev) =>
       prev.map((g) => (g.id === guest.id ? { ...g, ...localPatch } : g)),
     );
-    const { error } = await supabase
+    const result = await supabase
       .from("event_guests")
       .update({ [field]: value })
-      .eq("id", guest.id);
-    if (error) {
-      console.error(error);
-      showToast("השינוי לא נשמר", "error");
+      .eq("id", guest.id)
+      .select("id");
+    if (result.error || !result.data?.length) {
+      console.error(result.error ?? "event_guests update affected 0 rows");
+      showToast(await writeFailureMessage(result, "השינוי לא נשמר"), "error");
       // החזרת השורה כולה, כולל הכמויות שעודכנו יחד עם העדפת התזונה.
       setGuests((prev) => prev.map((g) => (g.id === guest.id ? guest : g)));
     }
@@ -536,13 +556,14 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
     setConfirmingDeleteId(null);
     const snapshot = guests;
     setGuests((prev) => prev.filter((g) => g.id !== guest.id));
-    const { error } = await supabase
+    const result = await supabase
       .from("event_guests")
       .delete()
-      .eq("id", guest.id);
-    if (error) {
-      console.error(error);
-      showToast("המחיקה נכשלה", "error");
+      .eq("id", guest.id)
+      .select("id");
+    if (result.error || !result.data?.length) {
+      console.error(result.error ?? "event_guests delete affected 0 rows");
+      showToast(await writeFailureMessage(result, "המחיקה נכשלה"), "error");
       setGuests(snapshot);
       return;
     }

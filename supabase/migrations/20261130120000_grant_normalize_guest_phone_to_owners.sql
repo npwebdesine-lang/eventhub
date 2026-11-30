@@ -1,0 +1,23 @@
+-- Fix: event owners get 403 (42501 "permission denied for function
+-- normalize_guest_phone") when editing or adding guests.
+--
+-- 20261124120000_normalized_phone_grouping.sql created the expression index
+--   event_guests_event_normalized_phone_idx (event_id, normalize_guest_phone(phone))
+-- and then revoked EXECUTE on normalize_guest_phone from authenticated.
+-- Postgres evaluates index expressions as the role doing the write, so every
+-- INSERT, and every UPDATE that has to add an index entry (any non-HOT update:
+-- a phone/event change, or simply a full heap page), fails for the owner's
+-- `authenticated` role. HOT updates skip the index, which is why only some
+-- edits failed.
+--
+-- RLS is NOT the problem: event_guests_all_owner (FOR ALL, USING and WITH CHECK
+-- owns_event(event_id)) already covers SELECT/INSERT/UPDATE/DELETE for owners.
+--
+-- Granting EXECUTE is safe: the function is IMMUTABLE, reads no tables, and only
+-- reformats the phone string it is given. anon stays revoked: it has no
+-- event_guests policy, so its direct writes are rejected by RLS anyway, and the
+-- public RSVP paths go through security-definer RPCs that run as the owner.
+--
+-- Idempotent; safe to run before or after any frontend deploy.
+
+grant execute on function public.normalize_guest_phone(text) to authenticated;
