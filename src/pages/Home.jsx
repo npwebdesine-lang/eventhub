@@ -16,19 +16,11 @@ import {
   ChevronRight,
   MessageCircle,
   UserX,
-  Navigation,
-  CalendarPlus,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { getOrCreateDeviceId, rotateDeviceId } from "../utils/deviceId";
 import { rememberEvent } from "../lib/lastEvent";
-import {
-  downloadEventIcs,
-  formatEventDate,
-  googleMapsUrl,
-  wazeUrl,
-} from "../lib/eventLinks";
-import { getEventSchedule } from "../lib/eventSchedule";
+import { formatEventDate } from "../lib/eventDate";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../lib/safeStorage";
 import {
   CLAY_CARD,
@@ -130,9 +122,6 @@ const MIN_NAME_LENGTH = 2;
 const CAROUSEL_ARROW =
   "hidden md:flex absolute top-1/2 -translate-y-1/2 z-10 w-11 h-11 items-center justify-center rounded-full bg-clay-surface shadow-clay-md text-clay-muted hover:text-slate-600 active:shadow-clay-pressed transition-all disabled:opacity-0 disabled:pointer-events-none";
 
-// כפתורי הפעולה על כרטיס האירוע (ניווט, יומן) — גלולות על רקע הכרטיס הצבעוני.
-const HERO_ACTION =
-  "flex-1 basis-24 min-h-11 px-3 rounded-full bg-[var(--hero-chip)] hover:bg-[var(--hero-chip-strong)] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all";
 
 // הודעת שגיאה מתחת לשדה בשער הכניסה. role="alert" מקריא אותה לקורא מסך.
 const GateError = ({ message }) => (
@@ -959,15 +948,6 @@ const Home = () => {
   const { primary = DEFAULT_PRIMARY } = design_config?.colors || {};
   const guestNameStr = safeGetItem("guest_name");
   const eventDateLabel = formatEventDate(eventData.event_date);
-  const addToCalendar = () =>
-    downloadEventIcs({
-      id,
-      name,
-      eventDate: eventData.event_date,
-      startTime: getEventSchedule(design_config)[0]?.time,
-      location: eventData.location,
-      url: `${window.location.origin}/event/${id}`,
-    });
   const guestInitial = (guestNameStr || "").trim().charAt(0) || "?";
 
   const secondaryModules = [
@@ -1251,43 +1231,6 @@ const Home = () => {
                   .filter(Boolean)
                   .join(" • ")}
               </p>
-            )}
-            {/* ניווט ויומן — אותו קישור Waze כמו בהזמנה, ועוד Google Maps
-                וקובץ יומן (.ics) לשעת קבלת הפנים. */}
-            {(eventData.location || eventData.event_date) && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {eventData.location && (
-                  <>
-                    <a
-                      href={wazeUrl(eventData.location)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`נווט לאירוע ב-Waze: ${eventData.location}`}
-                      className={HERO_ACTION}
-                    >
-                      <Navigation size={14} aria-hidden="true" /> Waze
-                    </a>
-                    <a
-                      href={googleMapsUrl(eventData.location)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`נווט לאירוע ב-Google Maps: ${eventData.location}`}
-                      className={HERO_ACTION}
-                    >
-                      <MapPin size={14} aria-hidden="true" /> Google Maps
-                    </a>
-                  </>
-                )}
-                {eventData.event_date && (
-                  <button
-                    type="button"
-                    onClick={addToCalendar}
-                    className={HERO_ACTION}
-                  >
-                    <CalendarPlus size={14} aria-hidden="true" /> הוסף ליומן
-                  </button>
-                )}
-              </div>
             )}
             {/* Connected-as strip */}
             <div className="mt-4 flex items-center justify-between gap-3 bg-[var(--hero-chip)] rounded-full px-4 py-2.5 shadow-[inset_2px_2px_5px_rgba(0,0,0,0.12),inset_-2px_-2px_5px_rgba(255,255,255,0.15)]">
