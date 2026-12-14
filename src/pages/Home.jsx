@@ -16,9 +16,19 @@ import {
   ChevronRight,
   MessageCircle,
   UserX,
+  Navigation,
+  CalendarPlus,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import { getOrCreateDeviceId } from "../utils/deviceId";
+import { getOrCreateDeviceId, rotateDeviceId } from "../utils/deviceId";
+import { rememberEvent } from "../lib/lastEvent";
+import {
+  downloadEventIcs,
+  formatEventDate,
+  googleMapsUrl,
+  wazeUrl,
+} from "../lib/eventLinks";
+import { getEventSchedule } from "../lib/eventSchedule";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../lib/safeStorage";
 import {
   CLAY_CARD,
@@ -81,12 +91,60 @@ const MODULES_INFO = {
 // לבחור שוב בכל כניסה.
 const seatChoiceKey = (eventId) => `seat_choice_${eventId}`;
 
-// "א, ב, ג ועוד 2" — תצוגה מקוצרת של השותפים לשולחן.
-const previewNames = (names, max = 4) => {
-  const list = (names || []).filter(Boolean);
-  if (list.length <= max) return list.join(", ");
-  return `${list.slice(0, max).join(", ")} ועוד ${list.length - max}`;
+// "א, ב, ג ועוד 18" — תצוגה מקוצרת של השותפים לשולחן. find_guest_seating
+// מחזיר עד 8 שמות, ולכן "ועוד" נספר מול tablemates_count (כל מי שבשולחן)
+// ולא מול אורך הרשימה. לפני המיגרציה אין tablemates_count — נופלים לאורך.
+const previewNames = (match, max = 4) => {
+  const list = (match?.tablemates || []).filter(Boolean);
+  const total = Math.max(list.length, Number(match?.tablemates_count) || 0);
+  const shown = list.slice(0, max);
+  const more = total - shown.length;
+  return more > 0 ? `${shown.join(", ")} ועוד ${more}` : shown.join(", ");
 };
+
+// השם כפי שהוא רשום בהושבה, בלי ההערה שאחרי המקף ("הילה אביעד – אוהד ושרון
+// אביעד" → "הילה אביעד"). נשמר כשם האורח במקום מה שהוקלד: "איתן בראו" או
+// "בראון איתן" הופכים ל"איתן בראון" בברכה, בשלום ובשאר המודולים.
+const canonicalGuestName = (displayName, typed) =>
+  String(displayName || "")
+    .split(/\s[-–—]\s/)[0]
+    .replace(/\s+/g, " ")
+    .trim() || typed;
+
+// הנתונים המקומיים של האורח הקודם במכשיר — "החלף" מנקה אותם.
+const clearGuestLocalData = (eventId) => {
+  safeRemoveItem("guest_name");
+  safeRemoveItem(seatChoiceKey(eventId));
+  safeRemoveItem("blocked_users");
+  try {
+    Object.keys(sessionStorage)
+      .filter((key) => key.startsWith("icebreaker_"))
+      .forEach((key) => sessionStorage.removeItem(key));
+  } catch {
+    // sessionStorage חסום — אין מה לנקות.
+  }
+};
+
+const MIN_NAME_LENGTH = 2;
+
+const CAROUSEL_ARROW =
+  "hidden md:flex absolute top-1/2 -translate-y-1/2 z-10 w-11 h-11 items-center justify-center rounded-full bg-clay-surface shadow-clay-md text-clay-muted hover:text-slate-600 active:shadow-clay-pressed transition-all disabled:opacity-0 disabled:pointer-events-none";
+
+// כפתורי הפעולה על כרטיס האירוע (ניווט, יומן) — גלולות על רקע הכרטיס הצבעוני.
+const HERO_ACTION =
+  "flex-1 basis-24 min-h-11 px-3 rounded-full bg-[var(--hero-chip)] hover:bg-[var(--hero-chip-strong)] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all";
+
+// הודעת שגיאה מתחת לשדה בשער הכניסה. role="alert" מקריא אותה לקורא מסך.
+const GateError = ({ message }) => (
+  <div
+    id="gate-error"
+    role="alert"
+    className="flex items-center gap-2 text-rose-700 text-sm font-medium px-4 py-3 rounded-[1rem] bg-clay-surface shadow-clay-inset text-right"
+  >
+    <X size={15} className="shrink-0" />
+    {message}
+  </div>
+);
 
 const getGreeting = () => {
   const h = new Date().getHours();
@@ -540,6 +598,7 @@ const Home = () => {
           .single();
         if (error) throw error;
         if (isMounted) setEventData(data);
+        rememberEvent(data?.id);
       } catch (error) {
         console.error("Error fetching event:", error);
       } finally {
@@ -700,20 +759,47 @@ const Home = () => {
   }, [isRegistered, eventData, loading]);
 
   // פונקציית ההרשמה הפשוטה והאמינה!
+  // הטופס מסומן noValidate: הבדיקה כאן ובעברית, במקום בועות הדפדפן ("Please
+  // fill out this field") שמופיעות בשפת המכשיר ונעלמות מהר.
+  const validateGate = () => {
+    const name = nameInput.replace(/\s+/g, " ").trim();
+    if (name.length < MIN_NAME_LENGTH) {
+      return {
+        field: "name",
+        message: name
+          ? "השם קצר מדי — הזינו שם מלא (לפחות 2 תווים)"
+          : "אנא הזינו את שמכם המלא",
+      };
+    }
+    if (!termsAccepted) {
+      return {
+        field: "terms",
+        message: "כדי להיכנס יש לאשר את תנאי השימוש ומדיניות הפרטיות",
+      };
+    }
+    return null;
+  };
+
   const handleRegister = async (e) => {
     e.preventDefault();
-    if (!nameInput.trim() || !termsAccepted || isRegistering) return;
+    if (isRegistering) return;
+    const invalid = validateGate();
+    if (invalid) {
+      setRegistrationError(invalid);
+      if (invalid.field === "name") nameInputRef.current?.focus();
+      return;
+    }
 
     setIsRegistering(true);
     setRegistrationError(null);
 
-    const name = nameInput.trim();
+    const name = nameInput.replace(/\s+/g, " ").trim();
     try {
       // בודקים את ההושבה לפני הכניסה: כשכמה אורחים רשומים באותו שם, האורח
       // בוחר את עצמו כאן, ודף הבית מציג תמיד שולחן אחד. שגיאה בבדיקה לא
       // חוסמת את הכניסה — דף הבית ינסה שוב.
       let matches = [];
-      if (eventData?.active_modules?.seating && name.length >= 2) {
+      if (eventData?.active_modules?.seating) {
         const { data, error } = await supabase.rpc("find_guest_seating", {
           p_event_id: id,
           p_query: name,
@@ -727,26 +813,36 @@ const Home = () => {
         return;
       }
 
-      safeSetItem("guest_name", name);
       if (matches.length === 1) {
+        safeSetItem(
+          "guest_name",
+          canonicalGuestName(matches[0].display_name, name),
+        );
         safeSetItem(seatChoiceKey(id), matches[0].guest_id);
         setMyTable({ found: true, matches });
       } else {
+        safeSetItem("guest_name", name);
         safeRemoveItem(seatChoiceKey(id));
       }
       getOrCreateDeviceId();
       setIsRegistered(true);
     } catch (err) {
       console.error(err);
-      setRegistrationError("אירעה שגיאה. אנא נסו שוב.");
+      setRegistrationError({
+        field: null,
+        message: "אירעה שגיאה. אנא נסו שוב.",
+      });
     } finally {
       setIsRegistering(false);
     }
   };
 
-  const handleChangeName = () => {
-    safeRemoveItem("guest_name");
-    safeRemoveItem(seatChoiceKey(id));
+  // חזרה לשער. "החלף" (rotate) הוא אדם אחר באותו טלפון: מקבל מזהה מכשיר חדש,
+  // כדי שלא יירש את פרופיל הדייטינג, הטרמפים והברכות של הקודם. "נסו שם אחר"
+  // הוא אותו אדם שהקליד שם לא נכון — המזהה שלו נשאר.
+  const handleChangeName = ({ rotate = false } = {}) => {
+    clearGuestLocalData(id);
+    if (rotate) rotateDeviceId();
     setNameInput("");
     setTermsAccepted(false);
     setMyTable(null);
@@ -774,8 +870,11 @@ const Home = () => {
     safeSetItem(seatChoiceKey(id), match.guest_id);
     setSelectedSeatId(match.guest_id);
     setMyTable({ found: true, matches: pickerMatches });
+    safeSetItem(
+      "guest_name",
+      canonicalGuestName(match.display_name, seatPicker?.name || pickerName),
+    );
     if (seatPicker) {
-      safeSetItem("guest_name", seatPicker.name);
       getOrCreateDeviceId();
       setSeatPicker(null);
       setIsRegistered(true);
@@ -792,6 +891,8 @@ const Home = () => {
       handleChangeName();
     }
   };
+
+  const switchGuest = () => handleChangeName({ rotate: true });
 
   const fetchTableMates = async (tableNum) => {
     setLoadingMates(true);
@@ -857,6 +958,16 @@ const Home = () => {
   const { name, active_modules, design_config } = eventData;
   const { primary = DEFAULT_PRIMARY } = design_config?.colors || {};
   const guestNameStr = safeGetItem("guest_name");
+  const eventDateLabel = formatEventDate(eventData.event_date);
+  const addToCalendar = () =>
+    downloadEventIcs({
+      id,
+      name,
+      eventDate: eventData.event_date,
+      startTime: getEventSchedule(design_config)[0]?.time,
+      location: eventData.location,
+      url: `${window.location.origin}/event/${id}`,
+    });
   const guestInitial = (guestNameStr || "").trim().charAt(0) || "?";
 
   const secondaryModules = [
@@ -865,6 +976,32 @@ const Home = () => {
     active_modules?.rideshare && "rideshare",
     active_modules?.blessings && "blessings",
   ].filter(Boolean);
+
+  // הקרוסלה מציגה שני מודולים בעמוד. ב-RTL scrollLeft שלילי (0 עד -max),
+  // ולכן מחשבים לפי הערך המוחלט; עמוד הוא רוחב התצוגה ועוד הרווח (gap-3).
+  const modulePages = Math.ceil(secondaryModules.length / 2);
+  const MODULE_GAP = 12;
+  const currentModulePage = () => {
+    const el = modulesCarouselRef.current;
+    if (!el) return null;
+    const offset = Math.abs(el.scrollLeft);
+    const max = el.scrollWidth - el.clientWidth;
+    if (max > 0 && offset >= max - 2) return modulePages - 1;
+    return Math.min(
+      modulePages - 1,
+      Math.round(offset / (el.clientWidth + MODULE_GAP)),
+    );
+  };
+  const scrollModulesTo = (page) => {
+    const el = modulesCarouselRef.current;
+    if (!el) return;
+    const target = Math.max(0, Math.min(page, modulePages - 1));
+    const max = el.scrollWidth - el.clientWidth;
+    const offset = Math.min(target * (el.clientWidth + MODULE_GAP), max);
+    const rtl = getComputedStyle(el).direction === "rtl";
+    el.scrollTo({ left: rtl ? -offset : offset, behavior: "smooth" });
+    setActiveModuleIdx(target);
+  };
 
   // --- Duplicate-name picker: the guest picks their card by table + tablemates ---
   const seatPickerModal = pickerMatches && (
@@ -910,7 +1047,7 @@ const Home = () => {
                 )}
               <span className="block text-sm font-medium text-slate-600 mt-2 leading-snug">
                 {match.tablemates?.length
-                  ? `יושבים איתך בשולחן: ${previewNames(match.tablemates)}`
+                  ? `יושבים איתך בשולחן: ${previewNames(match)}`
                   : "אין עדיין אורחים נוספים בשולחן הזה"}
               </span>
             </button>
@@ -952,35 +1089,46 @@ const Home = () => {
             <br />
             מלאו את שמכם כדי להתחיל בחגיגה
           </p>
-          <form onSubmit={handleRegister} className="space-y-4">
+          <form onSubmit={handleRegister} noValidate className="space-y-4">
             <input
               ref={nameInputRef}
               type="text"
               value={nameInput}
               onChange={(e) => {
                 setNameInput(e.target.value);
-                if (registrationError) setRegistrationError(null);
+                if (registrationError?.field !== "terms")
+                  setRegistrationError(null);
               }}
               placeholder="שם מלא (לדוגמה: תקווה משולם)"
+              aria-label="שם מלא"
+              aria-invalid={registrationError?.field === "name"}
+              aria-describedby={
+                registrationError?.field === "name" ? "gate-error" : undefined
+              }
+              maxLength={100}
+              autoComplete="name"
               className={`w-full p-4 rounded-full outline-none text-center text-lg font-bold text-slate-700 placeholder:text-clay-muted ${CLAY_INSET}`}
-              required
               disabled={isRegistering}
             />
 
-            {registrationError && (
-              <div className="flex items-center gap-2 text-rose-700 text-sm font-medium px-4 py-3 rounded-[1rem] bg-clay-surface shadow-clay-inset">
-                <X size={15} className="shrink-0" />
-                {registrationError}
-              </div>
+            {registrationError && registrationError.field !== "terms" && (
+              <GateError message={registrationError.message} />
             )}
 
             <div className="flex items-start gap-2 text-right mt-2">
               <input
                 type="checkbox"
-                required
                 id="terms"
+                aria-invalid={registrationError?.field === "terms"}
+                aria-describedby={
+                  registrationError?.field === "terms" ? "gate-error" : undefined
+                }
                 checked={termsAccepted}
-                onChange={(e) => setTermsAccepted(e.target.checked)}
+                onChange={(e) => {
+                  setTermsAccepted(e.target.checked);
+                  if (registrationError?.field === "terms")
+                    setRegistrationError(null);
+                }}
                 className="mt-0.5 w-5 h-5 cursor-pointer shrink-0"
                 style={{ accentColor: primary }}
               />
@@ -1007,6 +1155,10 @@ const Home = () => {
                 של Eventick, ומאשר/ת את הצגת שמי ותמונותיי לשאר אורחי האירוע.
               </label>
             </div>
+
+            {registrationError?.field === "terms" && (
+              <GateError message={registrationError.message} />
+            )}
 
             <button
               type="submit"
@@ -1056,7 +1208,7 @@ const Home = () => {
               </h2>
             </div>
             <button
-              onClick={handleChangeName}
+              onClick={switchGuest}
               className="shrink-0 w-14 h-14 rounded-full flex items-center justify-center font-black text-xl bg-clay-surface shadow-[6px_6px_14px_rgba(0,0,0,0.1),-5px_-5px_12px_rgba(255,255,255,0.9)] active:scale-95 transition-transform"
               style={{
                 ...clayButtonStyle(primary),
@@ -1093,15 +1245,49 @@ const Home = () => {
             >
               {name}
             </h1>
-            {eventData.event_date && (
+            {(eventDateLabel || eventData.location) && (
               <p className="text-xs font-bold mt-2">
-                {new Date(eventData.event_date).toLocaleDateString("he-IL", {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                })}
-                {eventData.location ? ` · ${eventData.location}` : ""}
+                {[eventDateLabel, eventData.location]
+                  .filter(Boolean)
+                  .join(" • ")}
               </p>
+            )}
+            {/* ניווט ויומן — אותו קישור Waze כמו בהזמנה, ועוד Google Maps
+                וקובץ יומן (.ics) לשעת קבלת הפנים. */}
+            {(eventData.location || eventData.event_date) && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {eventData.location && (
+                  <>
+                    <a
+                      href={wazeUrl(eventData.location)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`נווט לאירוע ב-Waze: ${eventData.location}`}
+                      className={HERO_ACTION}
+                    >
+                      <Navigation size={14} aria-hidden="true" /> Waze
+                    </a>
+                    <a
+                      href={googleMapsUrl(eventData.location)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`נווט לאירוע ב-Google Maps: ${eventData.location}`}
+                      className={HERO_ACTION}
+                    >
+                      <MapPin size={14} aria-hidden="true" /> Google Maps
+                    </a>
+                  </>
+                )}
+                {eventData.event_date && (
+                  <button
+                    type="button"
+                    onClick={addToCalendar}
+                    className={HERO_ACTION}
+                  >
+                    <CalendarPlus size={14} aria-hidden="true" /> הוסף ליומן
+                  </button>
+                )}
+              </div>
             )}
             {/* Connected-as strip */}
             <div className="mt-4 flex items-center justify-between gap-3 bg-[var(--hero-chip)] rounded-full px-4 py-2.5 shadow-[inset_2px_2px_5px_rgba(0,0,0,0.12),inset_-2px_-2px_5px_rgba(255,255,255,0.15)]">
@@ -1109,7 +1295,7 @@ const Home = () => {
                 מחובר כ: <span className="font-black">{guestNameStr}</span>
               </span>
               <button
-                onClick={handleChangeName}
+                onClick={switchGuest}
                 className="shrink-0 text-xs bg-[var(--hero-chip)] hover:bg-[var(--hero-chip-strong)] px-4 min-h-11 rounded-full transition-all font-bold flex items-center gap-1.5 active:scale-95"
               >
                 <UserX size={14} /> החלף
@@ -1209,14 +1395,14 @@ const Home = () => {
                   </div>
                   {mySeat.tablemates?.length > 0 && (
                     <p className="mt-4 text-sm font-medium text-clay-muted leading-snug">
-                      יושבים איתך: {previewNames(mySeat.tablemates)}
+                      יושבים איתך: {previewNames(mySeat)}
                     </p>
                   )}
                 </div>
               ) : (
                 <div className="relative z-10 text-center">
                   <button
-                    onClick={handleChangeName}
+                    onClick={() => handleChangeName()}
                     className="w-full text-slate-600 font-bold py-3.5 px-6 rounded-full transition-all flex justify-center items-center gap-2 bg-clay-surface shadow-clay-sm active:shadow-clay-pressed"
                   >
                     <RefreshCw size={16} /> נסו שם אחר
@@ -1239,15 +1425,36 @@ const Home = () => {
 
           {/* 3. Secondary modules — horizontal swipeable carousel */}
           {secondaryModules.length > 0 && (
-            <div>
+            <div className="relative">
+              {modulePages > 1 && (
+                <>
+                  {/* חצים לדסקטופ — בטלפון מחליקים באצבע. ב-RTL "הקודם" בימין. */}
+                  <button
+                    type="button"
+                    onClick={() => scrollModulesTo(activeModuleIdx - 1)}
+                    disabled={activeModuleIdx === 0}
+                    aria-label="המודולים הקודמים"
+                    className={`${CAROUSEL_ARROW} -right-5`}
+                  >
+                    <ChevronRight size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollModulesTo(activeModuleIdx + 1)}
+                    disabled={activeModuleIdx >= modulePages - 1}
+                    aria-label="המודולים הבאים"
+                    className={`${CAROUSEL_ARROW} -left-5`}
+                  >
+                    <ChevronLeft size={20} />
+                  </button>
+                </>
+              )}
               <div
                 ref={modulesCarouselRef}
                 className="flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 scrollbar-hide"
                 onScroll={() => {
-                  const el = modulesCarouselRef.current;
-                  if (!el) return;
-                  const page = Math.round(el.scrollLeft / el.clientWidth);
-                  setActiveModuleIdx(page);
+                  const page = currentModulePage();
+                  if (page !== null) setActiveModuleIdx(page);
                 }}
               >
                 {active_modules.dating && (
@@ -1306,24 +1513,30 @@ const Home = () => {
               </div>
 
               {/* Pill pagination — shown only when scrolling is needed (>2 modules) */}
-              {secondaryModules.length > 2 && (
-                <div className="flex justify-center items-center gap-[5px] mt-3">
-                  {Array.from({
-                    length: Math.ceil(secondaryModules.length / 2),
-                  }).map((_, i) => {
+              {modulePages > 1 && (
+                <div className="flex justify-center items-center mt-1">
+                  {Array.from({ length: modulePages }).map((_, i) => {
                     const active = activeModuleIdx === i;
                     return (
-                      <div
+                      <button
                         key={i}
-                        className="rounded-full transition-all duration-300 ease-in-out"
-                        style={{
-                          width: active ? 22 : 7,
-                          height: 7,
-                          backgroundColor: active
-                            ? primary
-                            : "rgba(120,110,100,0.25)",
-                        }}
-                      />
+                        type="button"
+                        onClick={() => scrollModulesTo(i)}
+                        aria-label={`עמוד ${i + 1} מתוך ${modulePages}`}
+                        aria-current={active ? "true" : undefined}
+                        className="h-8 px-[3px] flex items-center justify-center"
+                      >
+                        <span
+                          className="block rounded-full transition-all duration-300 ease-in-out"
+                          style={{
+                            width: active ? 22 : 7,
+                            height: 7,
+                            backgroundColor: active
+                              ? primary
+                              : "rgba(120,110,100,0.25)",
+                          }}
+                        />
+                      </button>
                     );
                   })}
                 </div>

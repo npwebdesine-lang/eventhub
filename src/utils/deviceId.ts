@@ -206,6 +206,18 @@ export function clearDeviceId(): void {
 }
 
 /**
+ * Replaces the device ID with a fresh one. Used by "switch guest" on a shared
+ * phone, so the next person doesn't inherit the previous guest's dating
+ * profile, rides or uploads (all keyed by this ID). The Supabase client reads
+ * the ID per request, so the new one applies immediately.
+ */
+export function rotateDeviceId(): string {
+  clearDeviceId();
+  sessionOnlyDeviceId = undefined;
+  return getOrCreateDeviceId();
+}
+
+/**
  * Security utility for Supabase request headers
  * Ensures device ID is valid UUIDv4 before attaching to requests
  * Prevents sending invalid IDs that could bypass security checks

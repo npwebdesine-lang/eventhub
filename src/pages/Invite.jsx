@@ -34,6 +34,8 @@ import gsap from "gsap";
 import { accentOn } from "../lib/colors";
 import { useToast } from "../components/Toast";
 import { useModalBehavior } from "../components/Modal";
+import ConfirmDialog from "../components/ConfirmDialog";
+import { rememberEvent } from "../lib/lastEvent";
 import {
   CLAY_FIELD,
   CLAY_RAISED,
@@ -255,6 +257,15 @@ const MAX_PARTY = 20;
 
 const newGuestDraft = (key) => ({ key, name: "", dietary: DEFAULT_DIETARY });
 
+// בן חבורה בטיוטת קישור הקסם: savedDietary הוא מה שבשרת (null לאורח שעוד לא
+// נשמר — id: null), כדי לדעת ב"שמור" מה השתנה.
+const toDraftCompanion = (companion) => ({
+  ...companion,
+  key: companion.id,
+  dietary: companion.dietary ?? DEFAULT_DIETARY,
+  savedDietary: companion.dietary ?? DEFAULT_DIETARY,
+});
+
 const ADD_GUEST_BUTTON =
   "w-full min-h-12 rounded-full flex items-center justify-center gap-2 font-bold text-slate-600 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all disabled:opacity-40";
 
@@ -406,15 +417,23 @@ const Invite = () => {
   // ----------------------------------------
   const magicGuestId = searchParams.get("guest_id");
   const magicStatusHint = searchParams.get("status");
+  // magicGuest ו-magicSavedCompanions הם מה שבשרת. כל השאר (magicStatus,
+  // magicDietary, magicNotes, magicCompanions, removedCompanionIds) הוא טיוטה
+  // מקומית: לחיצה על צ'יפ או הסרת אורח לא שולחת כלום, ורק "שמור" כותב —
+  // ורק את מה שהשתנה.
   const [magicGuest, setMagicGuest] = useState(null);
+  const [magicStatus, setMagicStatus] = useState(null);
   // שאר בני החבורה — שורות אמיתיות ב-event_guests שחולקות את אותו טלפון.
+  const [magicSavedCompanions, setMagicSavedCompanions] = useState([]);
   const [magicCompanions, setMagicCompanions] = useState([]);
+  const [removedCompanionIds, setRemovedCompanionIds] = useState([]);
+  const companionKeyRef = useRef(1);
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const [newCompanionName, setNewCompanionName] = useState("");
   const [newCompanionDietary, setNewCompanionDietary] =
     useState(DEFAULT_DIETARY);
   // טופס המשנה של "הוסף אורח" — נפתח בלחיצה ונסגר אחרי שמירה או ביטול.
   const [companionDraftOpen, setCompanionDraftOpen] = useState(false);
-  const [companionBusy, setCompanionBusy] = useState(false);
   const [magicNotes, setMagicNotes] = useState("");
   const [magicDietary, setMagicDietary] = useState(DEFAULT_DIETARY);
   const [magicSaving, setMagicSaving] = useState(false);
@@ -423,9 +442,6 @@ const Invite = () => {
   const bgDecor1 = useRef(null);
   const bgDecor2 = useRef(null);
 
-  // Lock background scroll while the RSVP sheet is open. No onClose on
-  // purpose: Escape must not dismiss the form, saving is the only way out.
-  useModalBehavior({ open: showRsvp });
 
   useEffect(() => {
     let isMounted = true;
@@ -441,6 +457,7 @@ const Invite = () => {
           .single();
         if (error) throw error;
         if (isMounted) setEventData(data);
+        rememberEvent(data?.id);
       } catch (error) {
         console.error(error);
       } finally {
@@ -505,10 +522,10 @@ const Invite = () => {
           }
         }
 
-        setMagicGuest(finalRow);
-        setMagicNotes(finalRow.notes ?? "");
-        setMagicDietary(finalRow.dietary ?? DEFAULT_DIETARY);
-        setMagicCompanions(rows.filter((entry) => !entry.is_self));
+        loadMagicDraft(
+          finalRow,
+          rows.filter((entry) => !entry.is_self),
+        );
         setShowRsvp(true);
         setRsvpStep(RSVP_STEP_GUEST);
       } catch (error) {
@@ -520,6 +537,9 @@ const Invite = () => {
     return () => {
       isMounted = false;
     };
+    // loadMagicDraft רק מעדכן state; הוספתו כתלות הייתה מריצה את הטעינה (ואת
+    // ה-status מה-URL) מחדש בכל רינדור.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [magicGuestId, magicStatusHint, id]);
 
   // --- קסם האנימציות של GSAP ---
@@ -605,176 +625,16 @@ const Invite = () => {
       );
   }, [rsvpStep, showRsvp]);
 
-  // מסלול קישור הקסם: כל שמירה עוברת ב-RPC אחד שמעדכן את השורה הקיימת
-  // ב-event_guests. שדות שלא נשלחים נשארים כפי שהם (coalesce ב-RPC), ולכן
-  // עדכון כמות לא דורס תזונה ולהפך.
-  const saveMagicResponse = async (overrides = {}) => {
-    if (!magicGuest) return null;
-    const status = overrides.status ?? magicGuest.status;
-    const payload = {
-      status,
-      // שורה מאושרת היא תמיד אדם אחד (MAGIC_CONFIRMED_COUNT). בביטול נשלח
-      // null, שמשאיר את הערך הקיים (coalesce ב-RPC): שורה מבוטלת לא נספרת
-      // במנות, ואין סיבה למחוק את הכמות שהמנהל הזין בייבוא.
-      count: status === "confirmed" ? MAGIC_CONFIRMED_COUNT : null,
-      notes: overrides.notes ?? magicNotes,
-      dietary: overrides.dietary ?? magicDietary,
-    };
-    setMagicSaving(true);
-    try {
-      const { data, error } = await supabase.rpc("rsvp_respond", {
-        p_guest_id: magicGuestId,
-        p_status: payload.status,
-        p_guests_count: payload.count,
-        p_notes: payload.notes || null,
-        p_dietary: payload.dietary,
-      });
-      if (error) throw error;
-      const row = (Array.isArray(data) ? data[0] : data) || null;
-      if (row) {
-        setMagicGuest(row);
-        setMagicNotes(row.notes ?? "");
-        setMagicDietary(row.dietary ?? DEFAULT_DIETARY);
-      }
-      return row;
-    } catch (err) {
-      console.error("Magic RSVP error:", err);
-      showToast("שגיאה בשמירת אישור ההגעה", "error");
-      return null;
-    } finally {
-      setMagicSaving(false);
-    }
-  };
-
-  const changeMagicDietary = async (value) => {
-    const previous = magicDietary;
-    setMagicDietary(value); // אופטימי
-    const row = await saveMagicResponse({ dietary: value });
-    if (!row) setMagicDietary(previous);
-  };
-
-  // הגדלת החבורה מוסיפה שורה אמיתית ולא מגדילה מונה: לאדם החדש יש שם משלו
-  // והעדפת תזונה משלו. השורה הראשית נשארת guests_count = 1.
-  const addCompanion = async () => {
-    const name = newCompanionName.trim();
-    if (!name) {
-      showToast("אנא הזינו שם", "warning");
-      return false;
-    }
-    // רשת ביטחון: אם השורה הראשית עדיין נושאת כמות גדולה מ-1 (נחיתה בלי
-    // status על שורה שכבר אושרה), מאפסים אותה לפני שנוספת שורה לבן לוויה —
-    // אחרת אותו אדם נספר פעמיים, פעם במונה ופעם בשמו.
-    if ((magicGuest?.guests_count ?? 1) !== MAGIC_CONFIRMED_COUNT) {
-      const row = await saveMagicResponse();
-      if (!row) return false;
-    }
-    setCompanionBusy(true);
-    try {
-      const { data, error } = await supabase.rpc("rsvp_add_companion", {
-        p_primary_guest_id: magicGuestId,
-        p_guest_name: name,
-        p_dietary: newCompanionDietary,
-      });
-      if (error) throw error;
-      setMagicCompanions((prev) => [
-        ...prev,
-        {
-          id: data,
-          guest_name: name,
-          dietary: newCompanionDietary,
-          status: magicGuest?.status ?? "confirmed",
-          guests_count: 1,
-          is_self: false,
-        },
-      ]);
-      setNewCompanionName("");
-      setNewCompanionDietary(DEFAULT_DIETARY);
-      setCompanionDraftOpen(false);
-      return true;
-    } catch (err) {
-      console.error("add companion:", err);
-      showToast(RSVP_ERROR_COPY[rsvpErrorCode(err)], "error");
-      return false;
-    } finally {
-      setCompanionBusy(false);
-    }
-  };
-
-  const removeCompanion = async (companionId) => {
-    setCompanionBusy(true);
-    const previous = magicCompanions;
-    setMagicCompanions((prev) => prev.filter((c) => c.id !== companionId));
-    try {
-      const { error } = await supabase.rpc("rsvp_remove_companion", {
-        p_primary_guest_id: magicGuestId,
-        p_companion_id: companionId,
-      });
-      if (error) throw error;
-    } catch (err) {
-      console.error("remove companion:", err);
-      showToast("לא הצלחנו להסיר את האורח", "error");
-      setMagicCompanions(previous); // החזרה למצב הקודם
-    } finally {
-      setCompanionBusy(false);
-    }
-  };
-
-  // כל בן חבורה הוא שורה עצמאית, ולכן ההעדפה שלו נשמרת דרך rsvp_respond
-  // על ה-id שלו — לא על השורה הראשית.
-  const changeCompanionDietary = async (companion, value) => {
-    const previous = companion.dietary;
-    setMagicCompanions((prev) =>
-      prev.map((c) => (c.id === companion.id ? { ...c, dietary: value } : c)),
-    );
-    const { error } = await supabase.rpc("rsvp_respond", {
-      p_guest_id: companion.id,
-      p_status: companion.status ?? "confirmed",
-      p_guests_count: null,
-      p_notes: null,
-      p_dietary: value,
-    });
-    if (error) {
-      console.error(error);
-      showToast("העדפת התזונה לא נשמרה", "error");
-      setMagicCompanions((prev) =>
-        prev.map((c) =>
-          c.id === companion.id ? { ...c, dietary: previous } : c,
-        ),
-      );
-    }
-  };
-
-  // "שמור": הבחירות עצמן כבר נשמרות תוך כדי (סטטוס, תזונה, אורחים), כך
-  // שסגירת הדף בלי ללחוץ לא מאבדת כלום. הכפתור שומר את מה שעוד פתוח — הערה
-  // שלא יצאו ממנה, אורח שהוקלד ולא נשמר — ומציג אישור ברור שהתשובה התקבלה.
-  //
-  // הכפתור לא מושבת בזמן שמירה אוטומטית אחרת (magicSaving), ומבנה התוכן שלו
-  // לא מתחלף לספינר: יציאה משדה ההערות מפעילה שמירה ברגע הלחיצה (mousedown),
-  // וכפתור שהופך ל-disabled או שהאלמנט שנלחץ נעלם ממנו לפני ה-mouseup בולע
-  // את הלחיצה — האורח היה לוחץ "שמור" ושום דבר לא קרה. כפילות נמנעת ב-ref.
-  const magicSaveInFlight = useRef(false);
-  const handleMagicSave = async () => {
-    if (!MAGIC_STATUSES.includes(magicGuest?.status)) return;
-    if (magicSaveInFlight.current) return;
-    magicSaveInFlight.current = true;
-    try {
-      await runMagicSave();
-    } finally {
-      magicSaveInFlight.current = false;
-    }
-  };
-
-  const runMagicSave = async () => {
-    if (
-      magicGuest.status === "confirmed" &&
-      companionDraftOpen &&
-      newCompanionName.trim()
-    ) {
-      const added = await addCompanion();
-      if (!added) return;
-    }
-    const row = await saveMagicResponse();
-    if (row) setRsvpStep(RSVP_STEP_MAGIC_DONE);
+  // טעינת מצב השרת לטיוטה — בכניסה מהקישור, ובחזרה בלי שמירה.
+  const loadMagicDraft = (row, companions) => {
+    setMagicGuest(row);
+    setMagicStatus(row.status);
+    setMagicNotes(row.notes ?? "");
+    setMagicDietary(row.dietary ?? DEFAULT_DIETARY);
+    setMagicSavedCompanions(companions);
+    setMagicCompanions(companions.map(toDraftCompanion));
+    setRemovedCompanionIds([]);
+    closeCompanionDraft();
   };
 
   const closeCompanionDraft = () => {
@@ -782,6 +642,249 @@ const Invite = () => {
     setNewCompanionName("");
     setNewCompanionDietary(DEFAULT_DIETARY);
   };
+
+  const magicConfirmed = magicStatus === "confirmed";
+
+  // אורח שהוקלד בטופס המשנה ולא נוסף — "שמור" מוסיף אותו, כמו קודם.
+  const typedCompanion = () =>
+    magicConfirmed && companionDraftOpen && newCompanionName.trim()
+      ? {
+          key: `new-${companionKeyRef.current++}`,
+          id: null,
+          guest_name: newCompanionName.trim(),
+          dietary: newCompanionDietary,
+          savedDietary: null,
+          status: "confirmed",
+          is_self: false,
+        }
+      : null;
+
+  // מה ישתנה בשרת אם נלחץ "שמור". אורחים חדשים ושינויי תזונה של בני חבורה
+  // נשלחים רק במצב "מגיע/ה" — כמו שהטופס מציג אותם רק אז.
+  const primaryDirty = Boolean(
+    magicGuest &&
+      (magicStatus !== magicGuest.status ||
+        magicDietary !== (magicGuest.dietary ?? DEFAULT_DIETARY) ||
+        magicNotes.trim() !== (magicGuest.notes ?? "").trim() ||
+        (magicConfirmed &&
+          (magicGuest.guests_count ?? 1) !== MAGIC_CONFIRMED_COUNT)),
+  );
+  const companionsDirty = (companions) =>
+    removedCompanionIds.length > 0 ||
+    (magicConfirmed &&
+      companions.some((c) => !c.id || c.dietary !== c.savedDietary));
+  const magicDirty =
+    primaryDirty ||
+    companionsDirty(magicCompanions) ||
+    Boolean(magicConfirmed && companionDraftOpen && newCompanionName.trim());
+
+  // "הוסף" בטופס המשנה: האורח נכנס לטיוטה ונשמר עם "שמור".
+  const addCompanion = () => {
+    const companion = typedCompanion();
+    if (!companion) {
+      showToast("אנא הזינו שם", "warning");
+      return;
+    }
+    setMagicCompanions((prev) => [...prev, companion]);
+    closeCompanionDraft();
+  };
+
+  const requestRemoveCompanion = (companion) => {
+    setConfirmDialog({
+      title: `להסיר את ${companion.guest_name}?`,
+      body: companion.id
+        ? "ההסרה תישמר כשתלחצו \"שמור\"."
+        : "האורח עוד לא נשמר, והוא פשוט יוסר מהרשימה.",
+      confirmLabel: "הסרה",
+      danger: true,
+      onConfirm: () => {
+        setMagicCompanions((prev) =>
+          prev.filter((c) => c.key !== companion.key),
+        );
+        if (companion.id) {
+          setRemovedCompanionIds((prev) => [...prev, companion.id]);
+        }
+      },
+    });
+  };
+
+  const changeCompanionDietary = (companion, value) =>
+    setMagicCompanions((prev) =>
+      prev.map((c) => (c.key === companion.key ? { ...c, dietary: value } : c)),
+    );
+
+  const firstRow = (data) => (Array.isArray(data) ? data[0] : data) || null;
+
+  // כותב לשרת רק את מה שהשתנה, לפי הסדר: השורה הראשית (קודם, כי הוספת בן
+  // לוויה דורשת שורה ראשית מאושרת), הסרות, הוספות, ותזונה של בני חבורה.
+  // כשלב נכשל עוצרים; מה שכבר נשמר נשאר שמור, והשאר נשאר בטיוטה לניסיון חוזר.
+  const performMagicSave = async (companionsDraft) => {
+    setMagicSaving(true);
+    let row = magicGuest;
+    let saved = magicSavedCompanions;
+    let draft = companionsDraft;
+    let removed = removedCompanionIds;
+    let ok = false;
+    try {
+      if (primaryDirty) {
+        const { data, error } = await supabase.rpc("rsvp_respond", {
+          p_guest_id: magicGuestId,
+          p_status: magicStatus,
+          // שורה מאושרת היא תמיד אדם אחד (MAGIC_CONFIRMED_COUNT). בביטול
+          // נשלח null, שמשאיר את הכמות הקיימת (coalesce ב-RPC).
+          p_guests_count: magicConfirmed ? MAGIC_CONFIRMED_COUNT : null,
+          p_notes: magicNotes.trim() || null,
+          p_dietary: magicDietary,
+        });
+        if (error) throw error;
+        row = firstRow(data) || {
+          ...row,
+          status: magicStatus,
+          notes: magicNotes.trim() || null,
+          dietary: magicDietary,
+        };
+      }
+
+      for (const companionId of removedCompanionIds) {
+        const { error } = await supabase.rpc("rsvp_remove_companion", {
+          p_primary_guest_id: magicGuestId,
+          p_companion_id: companionId,
+        });
+        if (error) throw error;
+        saved = saved.filter((c) => c.id !== companionId);
+        removed = removed.filter((cid) => cid !== companionId);
+      }
+
+      if (magicConfirmed) {
+        for (const companion of draft.filter((c) => !c.id)) {
+          const { data, error } = await supabase.rpc("rsvp_add_companion", {
+            p_primary_guest_id: magicGuestId,
+            p_guest_name: companion.guest_name,
+            p_dietary: companion.dietary,
+          });
+          if (error) throw error;
+          const added = {
+            id: data,
+            guest_name: companion.guest_name,
+            dietary: companion.dietary,
+            status: row.status ?? "confirmed",
+            guests_count: 1,
+            is_self: false,
+          };
+          saved = [...saved, added];
+          draft = draft.map((c) =>
+            c.key === companion.key
+              ? { ...c, id: data, savedDietary: c.dietary }
+              : c,
+          );
+        }
+
+        for (const companion of draft.filter(
+          (c) => c.id && c.dietary !== c.savedDietary,
+        )) {
+          const { error } = await supabase.rpc("rsvp_respond", {
+            p_guest_id: companion.id,
+            p_status: companion.status ?? "confirmed",
+            p_guests_count: null,
+            p_notes: null,
+            p_dietary: companion.dietary,
+          });
+          if (error) throw error;
+          saved = saved.map((c) =>
+            c.id === companion.id ? { ...c, dietary: companion.dietary } : c,
+          );
+          draft = draft.map((c) =>
+            c.key === companion.key ? { ...c, savedDietary: c.dietary } : c,
+          );
+        }
+      }
+      ok = true;
+    } catch (err) {
+      console.error("Magic RSVP error:", err);
+      showToast(RSVP_ERROR_COPY[rsvpErrorCode(err)], "error");
+    } finally {
+      if (row !== magicGuest) {
+        setMagicGuest(row);
+        setMagicNotes(row.notes ?? "");
+        setMagicDietary(row.dietary ?? DEFAULT_DIETARY);
+      }
+      setMagicSavedCompanions(saved);
+      setMagicCompanions(draft);
+      setRemovedCompanionIds(removed);
+      setMagicSaving(false);
+    }
+    if (ok) {
+      showToast("נשמר בהצלחה ✓", "success");
+      setRsvpStep(RSVP_STEP_MAGIC_DONE);
+    }
+  };
+
+  // "שמור": הדבר היחיד בגיליון שכותב לשרת. בלי שינויים — אין קריאה לשרת
+  // (ו-responded_at לא זז), רק אישור. "לא אגיע" חדש מקבל אישור לפני השליחה.
+  const magicSaveInFlight = useRef(false);
+  const handleMagicSave = async () => {
+    if (!MAGIC_STATUSES.includes(magicStatus)) return;
+    if (magicSaveInFlight.current || magicSaving) return;
+
+    let companions = magicCompanions;
+    const typed = typedCompanion();
+    if (typed) {
+      companions = [...companions, typed];
+      setMagicCompanions(companions);
+      closeCompanionDraft();
+    }
+
+    if (!primaryDirty && !companionsDirty(companions)) {
+      showToast("נשמר בהצלחה ✓", "success");
+      setRsvpStep(RSVP_STEP_MAGIC_DONE);
+      return;
+    }
+
+    const save = async () => {
+      magicSaveInFlight.current = true;
+      try {
+        await performMagicSave(companions);
+      } finally {
+        magicSaveInFlight.current = false;
+      }
+    };
+
+    if (magicStatus === "canceled" && magicGuest?.status !== "canceled") {
+      setConfirmDialog({
+        title: "לעדכן שלא תגיעו?",
+        body: "נעדכן את בעלי השמחה שלא תוכלו להגיע. אפשר לשנות את זה אחר כך דרך אותו קישור.",
+        confirmLabel: "כן, לא אגיע",
+        danger: true,
+        onConfirm: save,
+      });
+      return;
+    }
+    await save();
+  };
+
+  // סגירת הגיליון (✕, Escape, לחיצה על הרקע). בקישור קסם עם שינויים שלא
+  // נשמרו שואלים קודם; יציאה מחזירה את הטיוטה למצב השמור.
+  const requestCloseRsvp = () => {
+    if (confirmDialog || giftOpen) return;
+    if (rsvpStep === RSVP_STEP_GUEST && magicGuest && magicDirty) {
+      setConfirmDialog({
+        title: "לצאת בלי לשמור?",
+        body: "השינויים שעשיתם עוד לא נשמרו.",
+        confirmLabel: "יציאה בלי שמירה",
+        cancelLabel: "חזרה לטופס",
+        danger: true,
+        onConfirm: () => {
+          loadMagicDraft(magicGuest, magicSavedCompanions);
+          setShowRsvp(false);
+        },
+      });
+      return;
+    }
+    setShowRsvp(false);
+  };
+
+  // נעילת הגלילה ברקע + Escape לסגירה (כמו ✕).
+  useModalBehavior({ open: showRsvp, onClose: requestCloseRsvp });
 
   const addGuest = () =>
     setGuests((prev) =>
@@ -1224,8 +1327,22 @@ const Invite = () => {
           role="dialog"
           aria-modal="true"
           aria-label="אישור הגעה"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) requestCloseRsvp();
+          }}
         >
           <div className="bg-clay-sheet w-full max-w-lg md:rounded-clay-lg rounded-t-[38px] p-6 md:p-8 pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-[0_-14px_40px_rgba(0,0,0,0.16)] relative max-h-full overflow-y-auto clay-scroll">
+            {/* ✕ נשאר גלוי בגלילה (sticky, בגובה 0 כדי לא להזיז את התוכן). */}
+            <div className="sticky top-0 z-20 h-0 flex justify-end">
+              <button
+                type="button"
+                onClick={requestCloseRsvp}
+                aria-label="סגירה"
+                className="-mt-2 md:-mt-4 -ml-2 md:-ml-4 w-11 h-11 shrink-0 flex items-center justify-center rounded-full text-clay-muted bg-clay-sheet shadow-clay-md hover:text-slate-700 active:shadow-clay-pressed transition-all"
+              >
+                <X size={20} />
+              </button>
+            </div>
             {/* Grab handle */}
             <div className="w-[52px] h-1.5 rounded-full bg-[#cfcabc] mx-auto mb-2 shadow-[inset_1px_1px_2px_rgba(0,0,0,0.12)]" />
 
@@ -1269,15 +1386,14 @@ const Invite = () => {
                     { value: "confirmed", label: "מגיע/ה" },
                     { value: "canceled", label: "לא אגיע" },
                   ].map((option) => {
-                    const active = magicGuest.status === option.value;
+                    const active = magicStatus === option.value;
                     return (
                       <button
                         key={option.value}
                         type="button"
+                        aria-pressed={active}
                         disabled={magicSaving}
-                        onClick={() =>
-                          saveMagicResponse({ status: option.value })
-                        }
+                        onClick={() => setMagicStatus(option.value)}
                         className={`flex-1 font-bold py-4 rounded-full transition-all disabled:opacity-50 ${
                           active
                             ? "text-white active:scale-[0.97]"
@@ -1293,7 +1409,7 @@ const Invite = () => {
                   })}
                 </div>
 
-                {magicGuest.status === "confirmed" && (
+                {magicConfirmed && (
                   <>
                     {/* ההעדפה שלך — השורה שהקישור שייך לה */}
                     <div className="rounded-clay-field p-4 mb-4 bg-clay-well shadow-clay-inset">
@@ -1307,7 +1423,7 @@ const Invite = () => {
                             : PRIMARY_DIETARY_OPTIONS
                         }
                         value={magicDietary}
-                        onChange={changeMagicDietary}
+                        onChange={setMagicDietary}
                         primaryColor={primaryColor}
                         disabled={magicSaving}
                         compact
@@ -1323,7 +1439,7 @@ const Invite = () => {
                       <div className="space-y-3">
                         {magicCompanions.map((companion) => (
                           <div
-                            key={companion.id}
+                            key={companion.key}
                             className="rounded-[1.2rem] bg-clay-surface p-3 shadow-[4px_4px_10px_rgba(0,0,0,0.06),-4px_-4px_10px_rgba(255,255,255,0.9)]"
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -1332,8 +1448,10 @@ const Invite = () => {
                               </span>
                               <button
                                 type="button"
-                                onClick={() => removeCompanion(companion.id)}
-                                disabled={companionBusy}
+                                onClick={() =>
+                                  requestRemoveCompanion(companion)
+                                }
+                                disabled={magicSaving}
                                 aria-label={`הסרת ${companion.guest_name}`}
                                 className="w-11 h-11 -m-1.5 shrink-0 flex items-center justify-center rounded-full text-clay-muted transition-colors hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                               >
@@ -1347,7 +1465,7 @@ const Invite = () => {
                                   changeCompanionDietary(companion, value)
                                 }
                                 primaryColor={primaryColor}
-                                disabled={companionBusy}
+                                disabled={magicSaving}
                                 compact
                               />
                             </div>
@@ -1375,14 +1493,14 @@ const Invite = () => {
                             value={newCompanionDietary}
                             onChange={setNewCompanionDietary}
                             primaryColor={primaryColor}
-                            disabled={companionBusy}
+                            disabled={magicSaving}
                             compact
                           />
                           <div className="mt-3 flex gap-2">
                             <button
                               type="button"
                               onClick={closeCompanionDraft}
-                              disabled={companionBusy}
+                              disabled={magicSaving}
                               className="flex-1 rounded-full py-3 font-bold text-slate-600 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all disabled:opacity-40"
                             >
                               ביטול
@@ -1390,13 +1508,11 @@ const Invite = () => {
                             <button
                               type="button"
                               onClick={addCompanion}
-                              disabled={
-                                companionBusy || !newCompanionName.trim()
-                              }
+                              disabled={magicSaving || !newCompanionName.trim()}
                               className="flex-1 rounded-full py-3 font-bold text-white transition-all active:scale-[0.97] disabled:opacity-40"
                               style={clayButtonStyle(primaryColor)}
                             >
-                              {companionBusy ? "שומר..." : "שמירה"}
+                              הוספה
                             </button>
                           </div>
                         </div>
@@ -1405,7 +1521,7 @@ const Invite = () => {
                           <button
                             type="button"
                             onClick={() => setCompanionDraftOpen(true)}
-                            disabled={companionBusy}
+                            disabled={magicSaving}
                             className={`${ADD_GUEST_BUTTON} mt-3`}
                           >
                             <UserPlus size={18} /> הוסף אורח
@@ -1425,11 +1541,6 @@ const Invite = () => {
                       id="magic-notes"
                       value={magicNotes}
                       onChange={(e) => setMagicNotes(e.target.value)}
-                      onBlur={() => {
-                        if ((magicGuest.notes ?? "") !== magicNotes) {
-                          saveMagicResponse({ notes: magicNotes });
-                        }
-                      }}
                       maxLength={500}
                       rows={2}
                       placeholder="הערות (אלרגיות, הסעה...)"
@@ -1441,26 +1552,26 @@ const Invite = () => {
                 <button
                   type="button"
                   onClick={handleMagicSave}
-                  disabled={!MAGIC_STATUSES.includes(magicGuest.status)}
-                  aria-busy={magicSaving || companionBusy}
+                  disabled={!MAGIC_STATUSES.includes(magicStatus)}
+                  aria-busy={magicSaving}
                   className="mt-4 w-full text-white font-black text-lg py-4 rounded-full flex justify-center items-center gap-2 active:scale-[0.97] transition-all disabled:opacity-50"
                   style={clayButtonStyle(primaryColor)}
                 >
-                  {/* שני האייקונים תמיד ב-DOM ורק מוחלפים בנראות — ראו
-                      handleMagicSave למה התוכן לא מתחלף. */}
+                  {/* שני האייקונים תמיד ב-DOM ורק מוחלפים בנראות, כך שהאלמנט
+                      שנלחץ לא נעלם באמצע הלחיצה. */}
                   <Loader2
                     aria-hidden="true"
-                    className={`animate-spin ${magicSaving || companionBusy ? "" : "hidden"}`}
+                    className={`animate-spin ${magicSaving ? "" : "hidden"}`}
                     size={20}
                   />
                   <Save
                     aria-hidden="true"
-                    className={magicSaving || companionBusy ? "hidden" : ""}
+                    className={magicSaving ? "hidden" : ""}
                     size={20}
                   />
                   שמור
                 </button>
-                {!MAGIC_STATUSES.includes(magicGuest.status) && (
+                {!MAGIC_STATUSES.includes(magicStatus) && (
                   <p className="mt-2 text-center text-xs font-bold text-clay-muted">
                     בחרו "מגיע/ה" או "לא אגיע" כדי לשמור
                   </p>
@@ -1895,6 +2006,11 @@ const Invite = () => {
         open={giftOpen}
         onClose={() => setGiftOpen(false)}
         gifts={bitGift}
+      />
+      <ConfirmDialog
+        dialog={confirmDialog}
+        onClose={() => setConfirmDialog(null)}
+        primaryColor={primaryColor}
       />
     </>
   );

@@ -4,7 +4,8 @@ import { Loader2, X } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { decodeGuestCode, statusFromLinkParam } from "../lib/rsvpLink";
 import { isValidUUIDv4 } from "../utils/deviceId";
-import { CLAY_INSET, CLAY_RAISED } from "../lib/clay";
+import { CLAY_INSET, CLAY_RAISED, DEFAULT_PRIMARY, clayButtonStyle } from "../lib/clay";
+import { getLastEventId } from "../lib/lastEvent";
 
 // נקודת הכניסה של קישורי הקסם מוואטסאפ. העמוד הזה לא מציג טופס משלו: הוא
 // מזהה לאיזה אירוע האורח שייך ומעביר אותו להזמנה המאוחדת (/invite/:eventId),
@@ -100,6 +101,41 @@ export default function RsvpLink() {
         </div>
         <h1 className="mb-3 text-2xl font-black text-slate-700">אופס</h1>
         <p className="text-clay-muted">{ERROR_COPY[errorCode]}</p>
+        {/* לא מבוי סתום: תקלת רשת — ניסיון חוזר; קישור שבור — לעמוד האירוע
+            האחרון שנפתח במכשיר, ואם אין כזה — לעמוד הסריקה. */}
+        <div className="mt-8 space-y-3">
+          {errorCode === "network" && (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full min-h-12 rounded-full font-black text-white transition-all active:scale-[0.97]"
+              style={clayButtonStyle(DEFAULT_PRIMARY)}
+            >
+              נסו שוב
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const lastEventId = getLastEventId();
+              navigate(lastEventId ? `/event/${lastEventId}` : "/", {
+                replace: true,
+              });
+            }}
+            className={
+              errorCode === "network"
+                ? "w-full min-h-12 rounded-full font-bold text-slate-600 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all"
+                : "w-full min-h-12 rounded-full font-black text-white transition-all active:scale-[0.97]"
+            }
+            style={
+              errorCode === "network"
+                ? undefined
+                : clayButtonStyle(DEFAULT_PRIMARY)
+            }
+          >
+            לכניסה לעמוד האירוע
+          </button>
+        </div>
       </div>
     </div>
   );

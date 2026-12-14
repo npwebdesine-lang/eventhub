@@ -8,27 +8,52 @@ import { X } from "lucide-react";
  * Handles: Escape-to-close, body scroll-locking while open, and optional
  * ArrowRight/ArrowLeft navigation. Call it once per open overlay.
  */
+// נעילת הגלילה נספרת לכל החלונות הפתוחים יחד. כשכל חלון שמר את הערך הקודם
+// והחזיר אותו בסגירה, חלון אישור שנפתח מעל גיליון "שמר" את ה-hidden של
+// הגיליון, ואחרי סגירת שניהם הדף נשאר נעול לגלילה.
+let openModals = 0;
+let overflowBeforeModals = "";
+
+function lockScroll() {
+  if (openModals++ === 0) {
+    overflowBeforeModals = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+}
+
+function unlockScroll() {
+  openModals = Math.max(0, openModals - 1);
+  if (openModals === 0) document.body.style.overflow = overflowBeforeModals;
+}
+
 export function useModalBehavior({
   open = true,
   onClose,
   onArrowRight,
   onArrowLeft,
 } = {}) {
+  // הקריאות האחרונות נשמרות ב-ref, כך שפונקציה חדשה בכל רינדור לא מנתקת
+  // ומחברת מחדש את המאזין ואת נעילת הגלילה.
+  const handlers = useRef({ onClose, onArrowRight, onArrowLeft });
+  useEffect(() => {
+    handlers.current = { onClose, onArrowRight, onArrowLeft };
+  });
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
+      const { onClose, onArrowRight, onArrowLeft } = handlers.current;
       if (e.key === "Escape") onClose?.();
       else if (e.key === "ArrowRight") onArrowRight?.();
       else if (e.key === "ArrowLeft") onArrowLeft?.();
     };
     document.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockScroll();
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
+      unlockScroll();
     };
-  }, [open, onClose, onArrowRight, onArrowLeft]);
+  }, [open]);
 }
 
 const SIZES = {

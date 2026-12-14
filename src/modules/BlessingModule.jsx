@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import gsap from "gsap";
 import { compressImage, isAllowedImageType } from "../lib/imageUtils";
 import { safeGetItem } from "../lib/safeStorage";
+import { getLastEventId, rememberEvent } from "../lib/lastEvent";
+import { isValidUUIDv4 } from "../utils/deviceId";
 import { useToast } from "../components/Toast";
 import {
   Send,
@@ -21,18 +23,60 @@ import { CLAY_FIELD, DEFAULT_PRIMARY, clayButtonStyle } from "../lib/clay";
 import { accentOn } from "../lib/colors";
 import { useEventBackdrop } from "../lib/useEventBackdrop";
 
+// טיוטת הברכה נשמרת ב-sessionStorage: דפדפן בטלפון טוען לפעמים מחדש את
+// הלשונית אחרי צילום סלפי, ובלי זה כל מה שהאורח הקליד נמחק. sessionStorage
+// ולא localStorage — הטיוטה שייכת ללשונית הזו בלבד ולא לאורח הבא במכשיר.
+const draftKey = (eventId) => `blessing_draft_${eventId}`;
+const readDraft = (eventId) => {
+  try {
+    return JSON.parse(sessionStorage.getItem(draftKey(eventId))) || {};
+  } catch {
+    return {};
+  }
+};
+const writeDraft = (eventId, draft) => {
+  try {
+    if (draft.message || draft.guestName) {
+      sessionStorage.setItem(draftKey(eventId), JSON.stringify(draft));
+    } else {
+      sessionStorage.removeItem(draftKey(eventId));
+    }
+  } catch {
+    // sessionStorage חסום או מלא — הטיוטה פשוט לא תשרוד רענון.
+  }
+};
+
+// /blessing בלי ?event= (רענון שאיבד את הכתובת, קישור ישן): חוזרים לאירוע
+// האחרון שהאורח פתח, ואם אין כזה — לעמוד הסריקה. בעבר הדף נשאר בספינר לנצח.
 const BlessingModule = () => {
+  const [searchParams] = useSearchParams();
+  const param = searchParams.get("event");
+  if (param && isValidUUIDv4(param)) {
+    return <BlessingForm key={param} eventId={param} />;
+  }
+  const lastEventId = getLastEventId();
+  return (
+    <Navigate
+      to={lastEventId ? `/blessing?event=${lastEventId}` : "/"}
+      replace
+    />
+  );
+};
+
+const BlessingForm = ({ eventId }) => {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const [searchParams] = useSearchParams();
-  const eventId = searchParams.get("event");
 
   const [eventData, setEventData] = useState(null);
   useEventBackdrop(eventData?.design_config?.colors?.background);
   const [loadingEvent, setLoadingEvent] = useState(true);
 
-  const [guestName, setGuestName] = useState("");
-  const [message, setMessage] = useState("");
+  const [guestName, setGuestName] = useState(
+    () => readDraft(eventId).guestName || safeGetItem("guest_name") || "",
+  );
+  const [message, setMessage] = useState(
+    () => readDraft(eventId).message || "",
+  );
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
 
@@ -44,10 +88,10 @@ const BlessingModule = () => {
   const cardRef = useRef(null);
 
   useEffect(() => {
-    const savedName = safeGetItem("guest_name");
-    if (savedName) setGuestName(savedName);
+    writeDraft(eventId, { guestName, message });
+  }, [eventId, guestName, message]);
 
-    if (!eventId) return;
+  useEffect(() => {
     let isMounted = true;
     const fetchEvent = async () => {
       try {
@@ -58,6 +102,7 @@ const BlessingModule = () => {
           .single();
         if (error) throw error;
         if (isMounted) setEventData(data);
+        rememberEvent(eventId);
       } catch (error) {
         console.error("Error fetching event:", error);
       } finally {
@@ -108,7 +153,7 @@ const BlessingModule = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!guestName.trim() || !message.trim() || !eventId) return;
+    if (!guestName.trim() || !message.trim()) return;
 
     setIsSubmitting(true);
     setStatus(null);
@@ -150,6 +195,7 @@ const BlessingModule = () => {
 
       setStatus("success");
       setMessage("");
+      writeDraft(eventId, {});
       removeImage();
     } catch (error) {
       console.error("Error submitting blessing:", error);
