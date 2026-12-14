@@ -503,6 +503,10 @@ const Home = () => {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationError, setRegistrationError] = useState(null);
+  // כמה אורחים באותו שם בשער הכניסה: { name, matches } — האורח בוחר את
+  // הכרטיס שלו לפני שהוא נכנס לדף הבית.
+  const [seatPicker, setSeatPicker] = useState(null);
+  const nameInputRef = useRef(null);
 
   // null = טוען | { found: false } | { found: true, matches: [...] } — כל
   // התאמה: { guest_id, display_name, table_number, tablemates } מ-find_guest_seating.
@@ -703,8 +707,33 @@ const Home = () => {
     setIsRegistering(true);
     setRegistrationError(null);
 
+    const name = nameInput.trim();
     try {
-      safeSetItem("guest_name", nameInput.trim());
+      // בודקים את ההושבה לפני הכניסה: כשכמה אורחים רשומים באותו שם, האורח
+      // בוחר את עצמו כאן, ודף הבית מציג תמיד שולחן אחד. שגיאה בבדיקה לא
+      // חוסמת את הכניסה — דף הבית ינסה שוב.
+      let matches = [];
+      if (eventData?.active_modules?.seating && name.length >= 2) {
+        const { data, error } = await supabase.rpc("find_guest_seating", {
+          p_event_id: id,
+          p_query: name,
+        });
+        if (error) console.error("Error finding table:", error);
+        else matches = data || [];
+      }
+
+      if (matches.length > 1) {
+        setSeatPicker({ name, matches });
+        return;
+      }
+
+      safeSetItem("guest_name", name);
+      if (matches.length === 1) {
+        safeSetItem(seatChoiceKey(id), matches[0].guest_id);
+        setMyTable({ found: true, matches });
+      } else {
+        safeRemoveItem(seatChoiceKey(id));
+      }
       getOrCreateDeviceId();
       setIsRegistered(true);
     } catch (err) {
@@ -722,6 +751,7 @@ const Home = () => {
     setTermsAccepted(false);
     setMyTable(null);
     setSelectedSeatId(null);
+    setSeatPicker(null);
     setCarouselPhotos([]);
     setIsRegistered(false);
   };
@@ -733,10 +763,34 @@ const Home = () => {
       ? seatMatches[0]
       : seatMatches.find((m) => m.guest_id === selectedSeatId) || null;
 
-  const chooseSeat = (guestId) => {
-    setSelectedSeatId(guestId);
-    if (guestId) safeSetItem(seatChoiceKey(id), guestId);
-    else safeRemoveItem(seatChoiceKey(id));
+  // חלון הבחירה נפתח בשער הכניסה, או בדף הבית כשהשם נשמר בלי בחירה (נרשם
+  // לפני השינוי הזה, או דרך לוח הטרמפים) ויש לו כמה התאמות.
+  const pickerMatches =
+    seatPicker?.matches ||
+    (isRegistered && seatMatches.length > 1 && !mySeat ? seatMatches : null);
+  const pickerName = seatPicker?.name || safeGetItem("guest_name") || "";
+
+  const pickSeat = (match) => {
+    safeSetItem(seatChoiceKey(id), match.guest_id);
+    setSelectedSeatId(match.guest_id);
+    setMyTable({ found: true, matches: pickerMatches });
+    if (seatPicker) {
+      safeSetItem("guest_name", seatPicker.name);
+      getOrCreateDeviceId();
+      setSeatPicker(null);
+      setIsRegistered(true);
+    }
+  };
+
+  // "חזרה / שינוי שם": בשער — סוגרים את החלון ומשאירים את השם לעריכה; בדף
+  // הבית — חוזרים לשער כמו "החלף".
+  const leavePicker = () => {
+    if (seatPicker) {
+      setSeatPicker(null);
+      requestAnimationFrame(() => nameInputRef.current?.focus());
+    } else {
+      handleChangeName();
+    }
   };
 
   const fetchTableMates = async (tableNum) => {
@@ -776,6 +830,7 @@ const Home = () => {
     open: showMatesModal,
     onClose: () => setShowMatesModal(false),
   });
+  useModalBehavior({ open: !!pickerMatches, onClose: leavePicker });
 
   if (loading) {
     return (
@@ -811,6 +866,67 @@ const Home = () => {
     active_modules?.blessings && "blessings",
   ].filter(Boolean);
 
+  // --- Duplicate-name picker: the guest picks their card by table + tablemates ---
+  const seatPickerModal = pickerMatches && (
+    <div
+      className="fixed inset-0 bg-black/40 z-[100] flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] animate-in fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="seat-picker-title"
+      dir="rtl"
+    >
+      <div className="rounded-clay-lg p-6 sm:p-8 w-full max-w-sm text-center relative animate-in zoom-in-95 max-h-full flex flex-col bg-clay-surface shadow-clay-lg">
+        <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 shrink-0 bg-clay-surface shadow-clay-inset-deep">
+          <Users size={28} style={{ color: accentOn(primary) }} />
+        </div>
+        <h3
+          id="seat-picker-title"
+          className="text-xl font-black text-slate-700 leading-tight"
+        >
+          מצאנו כמה אורחים בשם {pickerName}
+        </h3>
+        <p className="text-clay-muted text-sm font-medium mt-1 mb-5">
+          בחרו את הכרטיס שלכם כדי להמשיך:
+        </p>
+        <div className="flex flex-col gap-3 overflow-y-auto overscroll-contain -mx-4 px-4 py-2">
+          {pickerMatches.map((match) => (
+            <button
+              key={match.guest_id}
+              type="button"
+              onClick={() => pickSeat(match)}
+              className="w-full text-right rounded-[1.5rem] p-4 bg-clay-surface shadow-clay-md active:shadow-clay-inset-deep active:scale-[0.98] transition-all shrink-0"
+            >
+              <span
+                className="block text-2xl font-black leading-tight"
+                style={{ color: accentOn(primary) }}
+              >
+                שולחן {match.table_number}
+              </span>
+              {match.display_name &&
+                match.display_name.trim() !== pickerName.trim() && (
+                  <span className="block text-xs font-bold text-clay-muted mt-0.5">
+                    {match.display_name}
+                  </span>
+                )}
+              <span className="block text-sm font-medium text-slate-600 mt-2 leading-snug">
+                {match.tablemates?.length
+                  ? `יושבים איתך בשולחן: ${previewNames(match.tablemates)}`
+                  : "אין עדיין אורחים נוספים בשולחן הזה"}
+              </span>
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={leavePicker}
+          className="mt-4 shrink-0 min-h-11 text-clay-muted hover:text-slate-600 font-bold text-sm transition-colors flex items-center justify-center gap-1"
+        >
+          <ChevronRight size={16} /> חזרה / שינוי שם
+        </button>
+      </div>
+    </div>
+  );
+
   // --- Registration Screen ---
   if (!isRegistered) {
     return (
@@ -818,6 +934,7 @@ const Home = () => {
         className="min-h-screen flex flex-col items-center justify-center p-6 bg-clay-gradient"
         dir="rtl"
       >
+        {seatPickerModal}
         <div
           className="p-8 rounded-clay w-full max-w-sm text-center bg-clay-surface shadow-clay-lg"
           style={{
@@ -837,6 +954,7 @@ const Home = () => {
           </p>
           <form onSubmit={handleRegister} className="space-y-4">
             <input
+              ref={nameInputRef}
               type="text"
               value={nameInput}
               onChange={(e) => {
@@ -1025,16 +1143,8 @@ const Home = () => {
                   <Info size={18} />
                 </button>
                 <div className="flex-1 min-w-0 text-center">
-                  {myTable === null ? null : myTable.found && !mySeat ? (
-                    <>
-                      <h3 className="text-xl font-black text-slate-700 leading-tight">
-                        מצאנו כמה אורחים בשם הזה
-                      </h3>
-                      <p className="text-clay-muted text-sm font-medium mt-1">
-                        בחרו את הכרטיס שלכם:
-                      </p>
-                    </>
-                  ) : myTable.found ? (
+                  {myTable === null ||
+                  (myTable.found && !mySeat) ? null : myTable.found ? (
                     <h3 className="text-sm font-black text-clay-muted uppercase tracking-wider pt-2.5">
                       השולחן שלך
                     </h3>
@@ -1052,43 +1162,15 @@ const Home = () => {
                 <div className="shrink-0 w-11" aria-hidden="true" />
               </div>
 
-              {myTable === null ? (
+              {/* כמה התאמות בלי בחירה: חלון הבחירה פתוח מעל הדף, והכרטיס
+                  ממתין לבחירה במקום להציג רשימה. */}
+              {myTable === null || (myTable.found && !mySeat) ? (
                 <div className="flex justify-center py-6">
                   <Loader2
                     className="animate-spin"
                     size={32}
                     style={{ color: accentOn(primary) }}
                   />
-                </div>
-              ) : myTable.found && !mySeat ? (
-                // כמה אורחים באותו שם: האורח בוחר את עצמו לפי השולחן ובני
-                // השולחן — את השותפים לשולחן הוא מזהה גם כשהשם זהה.
-                <div className="relative z-10">
-                  <div className="flex flex-col gap-3">
-                    {seatMatches.map((match) => (
-                      <button
-                        key={match.guest_id}
-                        type="button"
-                        onClick={() => chooseSeat(match.guest_id)}
-                        className="w-full text-right rounded-[1.5rem] p-4 bg-clay-surface shadow-clay-md active:shadow-clay-inset-deep active:scale-[0.98] transition-all"
-                      >
-                        <span
-                          className="block text-2xl font-black leading-tight"
-                          style={{ color: accentOn(primary) }}
-                        >
-                          שולחן {match.table_number}
-                        </span>
-                        <span className="block text-xs font-bold text-clay-muted mt-0.5">
-                          {match.display_name}
-                        </span>
-                        <span className="block text-sm font-medium text-slate-600 mt-2 leading-snug">
-                          {match.tablemates?.length
-                            ? `יושבים איתך בשולחן: ${previewNames(match.tablemates)}`
-                            : "אין עדיין אורחים נוספים בשולחן הזה"}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
               ) : myTable.found ? (
                 <div className="relative z-10">
@@ -1129,15 +1211,6 @@ const Home = () => {
                     <p className="mt-4 text-sm font-medium text-clay-muted leading-snug">
                       יושבים איתך: {previewNames(mySeat.tablemates)}
                     </p>
-                  )}
-                  {seatMatches.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => chooseSeat(null)}
-                      className="mt-3 min-h-11 text-sm font-bold text-slate-600 underline underline-offset-4"
-                    >
-                      לא אני — בחירת אורח אחר באותו שם
-                    </button>
                   )}
                 </div>
               ) : (
@@ -1264,6 +1337,8 @@ const Home = () => {
           מופעל ע&quot;י Eventick
         </p>
       </div>
+
+      {seatPickerModal}
 
       {/* Info Modal */}
       {infoModal && (
