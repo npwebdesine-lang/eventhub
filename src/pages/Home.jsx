@@ -77,9 +77,16 @@ const MODULES_INFO = {
   },
 };
 
-// ב-ilike התווים % ו-_ הם תווים כלליים, ו-PostgREST מתרגם גם * ל-%. שם שמכיל
-// אותם היה מתאים לשורות של אורחים אחרים.
-const escapeLikePattern = (value) => value.replace(/[\\%_*]/g, "\\$&");
+// האורח שנבחר מבין כמה אורחים באותו שם — נשמר לכל אירוע, כדי שלא יצטרך
+// לבחור שוב בכל כניסה.
+const seatChoiceKey = (eventId) => `seat_choice_${eventId}`;
+
+// "א, ב, ג ועוד 2" — תצוגה מקוצרת של השותפים לשולחן.
+const previewNames = (names, max = 4) => {
+  const list = (names || []).filter(Boolean);
+  if (list.length <= max) return list.join(", ");
+  return `${list.slice(0, max).join(", ")} ועוד ${list.length - max}`;
+};
 
 const getGreeting = () => {
   const h = new Date().getHours();
@@ -497,7 +504,10 @@ const Home = () => {
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationError, setRegistrationError] = useState(null);
 
+  // null = טוען | { found: false } | { found: true, matches: [...] } — כל
+  // התאמה: { guest_id, display_name, table_number, tablemates } מ-find_guest_seating.
   const [myTable, setMyTable] = useState(null);
+  const [selectedSeatId, setSelectedSeatId] = useState(null);
   const [showMatesModal, setShowMatesModal] = useState(false);
   const [tableMates, setTableMates] = useState([]);
   const [loadingMates, setLoadingMates] = useState(false);
@@ -543,50 +553,31 @@ const Home = () => {
     if (!isRegistered || !eventData?.active_modules?.seating) return;
     let isMounted = true;
     const fetchMyTable = async () => {
-      const pattern = escapeLikePattern(
-        (safeGetItem("guest_name") || "").trim(),
-      );
-      if (!pattern) {
+      const name = (safeGetItem("guest_name") || "").trim();
+      if (name.length < 2) {
         setMyTable({ found: false });
         return;
       }
       try {
-        // התאמה מדויקת (בלי רגישות לאותיות) קודם. חיפוש חלקי לבדו החזיר את
-        // השורה הראשונה שמכילה את השם — "דן" קיבל את השולחן של "דניאל".
-        const exact = await supabase
-          .from("seating")
-          .select("guest_name, table_number")
-          .eq("event_id", id)
-          .ilike("guest_name", pattern)
-          .limit(1);
-        if (exact.error) throw exact.error;
-
-        let row = exact.data?.[0];
-        if (!row) {
-          // נפילה לחיפוש חלקי רק כשהוא חד-משמעי: שתי התאמות או יותר פירושן
-          // שאין לנו דרך לדעת מי האורח, ועדיף "לא נמצא" משולחן של מישהו אחר.
-          const partial = await supabase
-            .from("seating")
-            .select("guest_name, table_number")
-            .eq("event_id", id)
-            .ilike("guest_name", `%${pattern}%`)
-            .limit(2);
-          if (partial.error) throw partial.error;
-          if (partial.data?.length === 1) row = partial.data[0];
-        }
-
-        if (isMounted) {
-          setMyTable(
-            row
-              ? {
-                  found: true,
-                  number: row.table_number,
-                  seatedName: row.guest_name,
-                }
-              : { found: false },
-          );
-        }
-      } catch {
+        // find_guest_seating מחזיר כל שורה שהיא השם של האורח — גם כמה, כששני
+        // אורחים באותו שם מובדלים בהערה אחרי מקף ("הילה אביעד – ..."). אז
+        // האורח בוחר את עצמו מתוך כרטיסים. התאמה חלקית מוחזרת רק כשהיא מצומצמת.
+        const { data, error } = await supabase.rpc("find_guest_seating", {
+          p_event_id: id,
+          p_query: name,
+        });
+        if (error) throw error;
+        const matches = data || [];
+        if (!isMounted) return;
+        const saved = safeGetItem(seatChoiceKey(id));
+        setSelectedSeatId(
+          matches.some((m) => m.guest_id === saved) ? saved : null,
+        );
+        setMyTable(
+          matches.length ? { found: true, matches } : { found: false },
+        );
+      } catch (error) {
+        console.error("Error finding table:", error);
         if (isMounted) setMyTable({ found: false });
       }
     };
@@ -726,11 +717,26 @@ const Home = () => {
 
   const handleChangeName = () => {
     safeRemoveItem("guest_name");
+    safeRemoveItem(seatChoiceKey(id));
     setNameInput("");
     setTermsAccepted(false);
     setMyTable(null);
+    setSelectedSeatId(null);
     setCarouselPhotos([]);
     setIsRegistered(false);
+  };
+
+  // ההתאמה שהאורח הוא: היחידה, או זו שבחר מבין כמה באותו שם.
+  const seatMatches = myTable?.found ? myTable.matches : [];
+  const mySeat =
+    seatMatches.length === 1
+      ? seatMatches[0]
+      : seatMatches.find((m) => m.guest_id === selectedSeatId) || null;
+
+  const chooseSeat = (guestId) => {
+    setSelectedSeatId(guestId);
+    if (guestId) safeSetItem(seatChoiceKey(id), guestId);
+    else safeRemoveItem(seatChoiceKey(id));
   };
 
   const fetchTableMates = async (tableNum) => {
@@ -739,7 +745,7 @@ const Home = () => {
     try {
       // מסננים לפי השם כפי שהוא רשום בהושבה ולא לפי מה שהאורח הקליד — בהתאמה
       // חלקית השניים שונים, והאורח היה מופיע ברשימת השותפים של עצמו.
-      const selfName = (myTable?.seatedName || safeGetItem("guest_name") || "")
+      const selfName = (mySeat?.display_name || safeGetItem("guest_name") || "")
         .trim()
         .toLowerCase();
       const { data, error } = await supabase
@@ -1023,39 +1029,94 @@ const Home = () => {
                     style={{ color: accentOn(primary) }}
                   />
                 </div>
-              ) : myTable.found ? (
-                <div className="flex items-center justify-between gap-5 relative z-10">
-                  <div className="flex flex-col items-center">
-                    <div className="w-16 h-16 rounded-full flex items-center justify-center mb-3 bg-clay-surface shadow-clay-inset-deep group-hover:scale-110 transition-transform">
-                      <MapPin size={28} style={{ color: accentOn(primary) }} />
-                    </div>
-                    <p className="text-clay-muted font-bold text-xs mb-1 uppercase tracking-wider">
-                      השולחן שלך
-                    </p>
-                    <div
-                      className="text-7xl font-black leading-none"
-                      style={{
-                        color: accentOn(primary),
-                        fontFamily: "'Assistant', sans-serif",
-                        textShadow: `0 3px 8px rgba(0,0,0,0.12)`,
-                      }}
-                    >
-                      {myTable.number}
-                    </div>
+              ) : myTable.found && !mySeat ? (
+                // כמה אורחים באותו שם: האורח בוחר את עצמו לפי השולחן ובני
+                // השולחן — את השותפים לשולחן הוא מזהה גם כשהשם זהה.
+                <div className="relative z-10">
+                  <h3 className="text-xl font-black text-slate-700 mb-1 pe-12">
+                    מצאנו כמה אורחים בשם הזה
+                  </h3>
+                  <p className="text-clay-muted text-sm font-medium mb-4">
+                    בחרו את הכרטיס שלכם:
+                  </p>
+                  <div className="flex flex-col gap-3">
+                    {seatMatches.map((match) => (
+                      <button
+                        key={match.guest_id}
+                        type="button"
+                        onClick={() => chooseSeat(match.guest_id)}
+                        className="w-full text-right rounded-[1.5rem] p-4 bg-clay-surface shadow-clay-md active:shadow-clay-inset-deep active:scale-[0.98] transition-all"
+                      >
+                        <span
+                          className="block text-2xl font-black leading-tight"
+                          style={{ color: accentOn(primary) }}
+                        >
+                          שולחן {match.table_number}
+                        </span>
+                        <span className="block text-xs font-bold text-clay-muted mt-0.5">
+                          {match.display_name}
+                        </span>
+                        <span className="block text-sm font-medium text-slate-600 mt-2 leading-snug">
+                          {match.tablemates?.length
+                            ? `יושבים איתך בשולחן: ${previewNames(match.tablemates)}`
+                            : "אין עדיין אורחים נוספים בשולחן הזה"}
+                        </span>
+                      </button>
+                    ))}
                   </div>
+                </div>
+              ) : myTable.found ? (
+                <div className="relative z-10">
+                  <div className="flex items-center justify-between gap-5">
+                    <div className="flex flex-col items-center">
+                      <div className="w-16 h-16 rounded-full flex items-center justify-center mb-3 bg-clay-surface shadow-clay-inset-deep group-hover:scale-110 transition-transform">
+                        <MapPin
+                          size={28}
+                          style={{ color: accentOn(primary) }}
+                        />
+                      </div>
+                      <p className="text-clay-muted font-bold text-xs mb-1 uppercase tracking-wider">
+                        השולחן שלך
+                      </p>
+                      <div
+                        className="text-7xl font-black leading-none"
+                        style={{
+                          color: accentOn(primary),
+                          fontFamily: "'Assistant', sans-serif",
+                          textShadow: `0 3px 8px rgba(0,0,0,0.12)`,
+                        }}
+                      >
+                        {mySeat.table_number}
+                      </div>
+                    </div>
 
-                  <button
-                    onClick={() => fetchTableMates(myTable.number)}
-                    className="flex-1 flex flex-col items-center justify-center gap-2 py-6 rounded-[1.8rem] active:scale-[0.97] transition-all bg-clay-surface shadow-clay-md active:shadow-clay-inset-deep"
-                    style={{ color: accentOn(primary) }}
-                  >
-                    <Users size={28} />
-                    <span className="text-xs font-black text-center leading-snug">
-                      מי איתי
-                      <br />
-                      בשולחן?
-                    </span>
-                  </button>
+                    <button
+                      onClick={() => fetchTableMates(mySeat.table_number)}
+                      className="flex-1 flex flex-col items-center justify-center gap-2 py-6 rounded-[1.8rem] active:scale-[0.97] transition-all bg-clay-surface shadow-clay-md active:shadow-clay-inset-deep"
+                      style={{ color: accentOn(primary) }}
+                    >
+                      <Users size={28} />
+                      <span className="text-xs font-black text-center leading-snug">
+                        מי איתי
+                        <br />
+                        בשולחן?
+                      </span>
+                    </button>
+                  </div>
+                  {mySeat.tablemates?.length > 0 && (
+                    <p className="mt-4 text-sm font-medium text-clay-muted leading-snug">
+                      יושבים איתך: {previewNames(mySeat.tablemates)}
+                    </p>
+                  )}
+                  {seatMatches.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => chooseSeat(null)}
+                      className="mt-3 min-h-11 text-sm font-bold text-slate-600 underline underline-offset-4"
+                    >
+                      לא אני — בחירת אורח אחר באותו שם
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="text-center py-2">
@@ -1258,7 +1319,7 @@ const Home = () => {
               השותפים לשולחן
             </h3>
             <p className="text-clay-muted font-bold mb-6 text-sm">
-              שולחן מספר {myTable?.number}
+              שולחן מספר {mySeat?.table_number}
             </p>
             <div
               className={`overflow-y-auto rounded-[1.8rem] p-5 text-right flex-1 ${CLAY_INSET}`}

@@ -18,6 +18,7 @@ import VideoTile from "../components/VideoTile";
 import { isVideoMedia } from "../lib/videoUtils";
 import { removeAllEventFiles } from "../lib/eventFiles";
 import { parseSeatingFile, isValidSeatingRow } from "../lib/seatingImport";
+import { parseSeatingPaste, planSeatingAssignments } from "../lib/seatingMatch";
 import {
   Settings,
   Plus,
@@ -816,30 +817,49 @@ const Admin = () => {
       setSeatingLoading(false);
     }
   };
+  // הדבקה וייבוא מקובץ עוברים באותו תכנון (lib/seatingMatch.js): שם שכבר
+  // ברשימה מתעדכן, וכל שורה קיימת נתפסת פעם אחת לכל היותר — כך שתי שורות
+  // "הילה אביעד" מתחלקות בין שתי ההילות במקום לדרוס את אותה שורה פעמיים.
+  // seatingGuests היא הרשימה של האירוע הנוכחי (openSeatingManager).
+  const applySeatingRows = async (rows) => {
+    const plan = planSeatingAssignments(seatingGuests, rows);
+    if (plan.toInsert.length > 0) {
+      await throwIfError(
+        supabase
+          .from("seating")
+          .insert(
+            plan.toInsert.map((row) => ({ event_id: selectedEvent.id, ...row })),
+          ),
+      );
+    }
+    for (const row of plan.toUpdate) {
+      await mustAffectRows(
+        supabase
+          .from("seating")
+          .update({ table_number: row.table_number })
+          .eq("id", row.id),
+      );
+    }
+    return plan;
+  };
+  const seatingResultMessage = (plan) =>
+    `נוספו ${plan.toInsert.length}, עודכנו ${plan.toUpdate.length}` +
+    (plan.unchanged ? `, ללא שינוי ${plan.unchanged}` : "");
+
   const handleSaveSeating = async () => {
     if (!seatingText.trim()) return alert("אנא הדבק רשימה");
+    const rows = parseSeatingPaste(seatingText);
+    if (rows.length === 0) return alert("לא זיהינו שמות בפורמט תקין");
     setSeatingLoading(true);
     try {
-      const parsedGuests = seatingText
-        .split("\n")
-        .map((line) => {
-          const match = line.trim().match(/^(.*?)[-,\s]*(\d+)\s*$/);
-          return match
-            ? {
-                event_id: selectedEvent.id,
-                guest_name: match[1].trim(),
-                table_number: match[2].trim(),
-              }
-            : null;
-        })
-        .filter(Boolean);
-      if (parsedGuests.length === 0)
-        throw new Error("לא זיהינו שמות בפורמט תקין");
-      await throwIfError(supabase.from("seating").insert(parsedGuests));
-      openSeatingManager();
-      alert(`נוספו בהצלחה ${parsedGuests.length} מוזמנים.`);
+      const plan = await applySeatingRows(rows);
+      await openSeatingManager();
+      showToast(seatingResultMessage(plan), "success");
     } catch (error) {
-      alert(error.message);
+      console.error(error);
+      showToast("שמירת ההושבה נכשלה", "error");
+      // חלק מהשורות אולי נשמר — טוענים מחדש כדי שהרשימה תשקף את ה-DB.
+      await openSeatingManager();
     } finally {
       setSeatingLoading(false);
     }
@@ -877,8 +897,8 @@ const Admin = () => {
   };
 
   // אין unique constraint על (event_id, guest_name) — ובכוונה, כי שני אורחים
-  // באותו שם הם מצב תקין. לכן במקום upsert: שם שכבר קיים מתעדכן, שם חדש נוסף.
-  // כך ייבוא חוזר של אותו קובץ לא מכפיל את הרשימה.
+  // באותו שם הם מצב תקין. לכן במקום upsert: applySeatingRows. כך ייבוא חוזר
+  // של אותו קובץ לא מכפיל את הרשימה.
   const confirmSeatingImport = async () => {
     if (!seatingPreview) return;
     const valid = seatingPreview.rows.filter(isValidSeatingRow);
@@ -888,47 +908,14 @@ const Admin = () => {
     }
     setSeatingImporting(true);
     try {
-      const existingByName = new Map(
-        seatingGuests.map((g) => [g.guest_name.trim(), g]),
-      );
-      const toUpdate = [];
-      const toInsert = [];
-      valid.forEach((row) => {
-        const existing = existingByName.get(row.name);
-        if (existing) {
-          if (existing.table_number !== row.tableNumber) {
-            toUpdate.push({ id: existing.id, table_number: row.tableNumber });
-          }
-        } else {
-          toInsert.push({
-            event_id: selectedEvent.id,
-            guest_name: row.name,
-            table_number: row.tableNumber,
-          });
-        }
-      });
-
-      if (toInsert.length > 0) {
-        const { error } = await supabase.from("seating").insert(toInsert);
-        if (error) throw error;
-      }
-      for (const row of toUpdate) {
-        const { error } = await supabase
-          .from("seating")
-          .update({ table_number: row.table_number })
-          .eq("id", row.id);
-        if (error) throw error;
-      }
-
+      const plan = await applySeatingRows(valid);
       resetSeatingImport();
       await openSeatingManager();
-      showToast(
-        `יובאו ${toInsert.length} אורחים חדשים, עודכנו ${toUpdate.length}`,
-        "success",
-      );
+      showToast(seatingResultMessage(plan), "success");
     } catch (error) {
       console.error(error);
       showToast("הייבוא נכשל", "error");
+      await openSeatingManager();
     } finally {
       setSeatingImporting(false);
     }
@@ -3191,7 +3178,9 @@ const Admin = () => {
                   />
                   <button
                     onClick={handleSaveSeating}
-                    className="w-full mt-4 bg-emerald-700 text-white font-black py-4 rounded-2xl hover:bg-emerald-800"
+                    // התכנון נשען על הרשימה הקיימת; לפני שנטענה הוא היה מוסיף כפולים.
+                    disabled={seatingLoading}
+                    className="w-full mt-4 bg-emerald-700 text-white font-black py-4 rounded-2xl hover:bg-emerald-800 disabled:opacity-50"
                   >
                     פענח והוסף לרשימה
                   </button>
