@@ -32,6 +32,7 @@ import {
   buildWhatsAppSendUrl,
 } from "../lib/rsvpMessage";
 import { useToast } from "./Toast";
+import RsvpStatusBadge from "./RsvpStatusBadge";
 
 // ניהול רשימת מוזמנים + "קישורי קסם" לוואטסאפ.
 // הרשימה נקראת ישירות מהטבלה תחת event_guests_all_owner (מנהל מחובר שבבעלותו
@@ -961,9 +962,12 @@ export default function GuestListManager({ eventId, eventDetails, onClose }) {
             מגע (44px) חרגו מהמסך ב-360px. */}
         <div className="flex shrink-0 flex-wrap items-start gap-x-4 gap-y-3 border-b border-clay-well-deep p-5 md:items-center md:p-8">
           <div className="min-w-0 flex-1">
-            <h2 className="text-2xl font-black text-slate-800">
-              רשימת מוזמנים
-            </h2>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h2 className="text-2xl font-black text-slate-800">
+                רשימת מוזמנים
+              </h2>
+              <RsvpStatusBadge deadline={eventDetails?.rsvp_deadline} />
+            </div>
             <p className="mt-1 font-bold text-emerald-800">
               סה״כ מנות (מעל גיל 5): {confirmedSeats} · תינוקות (ללא מנה):{" "}
               {confirmedUnder5} · {counts.all} מוזמנים

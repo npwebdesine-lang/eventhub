@@ -27,7 +27,16 @@ import {
   Heart,
   Wine,
   Gift,
+  Lock,
+  MessageCircle,
 } from "lucide-react";
+import {
+  contactWhatsAppUrl,
+  formatRsvpDeadline,
+  isRsvpClosed,
+  isRsvpClosedError,
+  msUntilRsvpClose,
+} from "../lib/rsvpDeadline";
 import BitGiftModal from "../components/BitGiftModal";
 import { getGiftOptions, giftTitle } from "../lib/bitGift";
 import gsap from "gsap";
@@ -72,6 +81,8 @@ const RSVP_ERROR_COPY = {
   event_not_found: "האירוע לא נמצא.",
   primary_has_no_phone:
     "אי אפשר להוסיף אורחים להזמנה בלי מספר טלפון. פנו לבעלי האירוע.",
+  // השרת דוחה כל עדכון אחרי events.rsvp_deadline (ראו lib/rsvpDeadline.js).
+  RSVP_CLOSED: "אישורי ההגעה לאירוע נסגרו לעדכון מקוון 🔒",
   network: "שגיאה בשמירת אישור ההגעה",
 };
 
@@ -304,6 +315,7 @@ const ActionButtons = ({
   navigate,
   bitGift,
   onOpenGift,
+  rsvpClosed,
 }) => {
   const isLight = theme === "light";
   return (
@@ -312,7 +324,18 @@ const ActionButtons = ({
       style={{ borderColor: isLight ? "#00000022" : "#ffffff22" }}
     >
       {active_modules?.rsvp !== false &&
-        (isMagic ? (
+        (rsvpClosed ? (
+          // אחרי מועד הסגירה: כפתור אחד שפותח את כרטיס הסטטוס (תשובה שמורה +
+          // פנייה לבעלי השמחה) במקום כפתורי העריכה.
+          <button
+            type="button"
+            onClick={() => onOpenRsvp(false)}
+            className={`w-full flex items-center justify-center gap-2 font-bold py-4 rounded-full text-base text-slate-600 transition-all active:scale-[0.97] ${CLAY_RAISED} active:shadow-clay-pressed`}
+          >
+            <Lock size={18} aria-hidden="true" />
+            {isMagic ? "אישור ההגעה שלי" : "אישורי ההגעה נסגרו"}
+          </button>
+        ) : isMagic ? (
           // קישור קסם ישן (?guest_id=): הגיליון האישי כבר מציג את שתי
           // האפשרויות, ולכן נשאר כפתור אחד.
           <button
@@ -383,6 +406,116 @@ const ActionButtons = ({
   );
 };
 
+const STATUS_COPY = {
+  confirmed: "מגיע/ה ✓",
+  canceled: "לא מגיע/ה",
+  pending: "טרם התקבלה תשובה",
+};
+
+// אחרי מועד הסגירה (events.rsvp_deadline) הכרטיס הזה מחליף את כל טופס
+// האישור: מה שרשום בשרת (לא הטיוטה) ודרך ישירה לבעלי השמחה. guest ו-party
+// ריקים בקישור הכללי — אז מוצגת רק ההודעה.
+const RsvpClosedCard = ({
+  guest,
+  party,
+  deadline,
+  contactUrl,
+  primaryColor,
+  onClose,
+  bitGift,
+  onOpenGift,
+}) => {
+  const people = guest ? [guest, ...party] : [];
+  const coming = people.filter((person) => person.status === "confirmed");
+  // שורה מיובאת יכולה לשאת כמות (למשל 2) — סופרים אותה כמו בצד המנהל.
+  const headcount = coming.reduce(
+    (sum, person) => sum + Math.max(person.guests_count ?? 1, 1),
+    0,
+  );
+  return (
+    <div className="step-anim pt-4 text-center" role="status">
+      <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 bg-clay-well shadow-clay-inset-deep">
+        <Lock size={28} style={{ color: accentOn(primaryColor) }} />
+      </div>
+      {guest && (
+        <p className="text-lg font-black text-slate-700 mb-1">
+          היי {guest.guest_name},
+        </p>
+      )}
+      <h2 className="text-xl font-black text-slate-700 mb-1">
+        אישורי ההגעה לאירוע נסגרו לעדכון מקוון 🔒
+      </h2>
+      {/* רק מועד שבאמת עבר: כשהשרת נעל מוקדם יותר ("נעל עכשיו" אחרי שהדף
+          נטען), המועד שבדף עדיין עתידי ו"נסגרו ב..." היה שקרי. */}
+      {isRsvpClosed(deadline) && (
+        <p className="text-xs font-bold text-clay-muted mb-5">
+          נסגרו ב{formatRsvpDeadline(deadline)}
+        </p>
+      )}
+
+      {guest && (
+        <div className="rounded-clay-field p-4 mb-5 bg-clay-well shadow-clay-inset text-right">
+          <p className="text-xs font-bold text-clay-muted mb-2">
+            מה שרשום אצלנו
+          </p>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-700">הסטטוס שלך</span>
+            <span
+              className="font-black"
+              style={{
+                color:
+                  guest.status === "confirmed"
+                    ? accentOn(primaryColor)
+                    : undefined,
+              }}
+            >
+              {STATUS_COPY[guest.status] || STATUS_COPY.pending}
+            </span>
+          </div>
+          {headcount > 0 && (
+            <>
+              <div className="flex items-center justify-between gap-2 mt-2">
+                <span className="font-bold text-slate-700">מגיעים</span>
+                <span className="font-black tabular-nums">{headcount}</span>
+              </div>
+              <p className="mt-2 text-sm text-clay-muted">
+                {coming.map((person) => person.guest_name).join(" · ")}
+              </p>
+            </>
+          )}
+        </div>
+      )}
+
+      <p className="text-sm font-medium text-slate-600 mb-3">
+        לשינויים דחופים של הרגע האחרון, ניתן לפנות ישירות לבעלי השמחה
+        {contactUrl ? ":" : "."}
+      </p>
+      {contactUrl && (
+        <a
+          href={contactUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full flex items-center justify-center gap-2 text-white font-black py-4 rounded-full text-base active:scale-[0.97] transition-transform"
+          style={clayButtonStyle("#25a35a")}
+        >
+          <MessageCircle size={20} aria-hidden="true" />
+          שליחת הודעה בוואטסאפ
+        </a>
+      )}
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-3 w-full text-slate-600 font-bold py-4 rounded-full transition-all bg-clay-chip shadow-clay-md active:shadow-clay-pressed"
+      >
+        סגירה
+      </button>
+      {bitGift && (
+        <BitGiftButton gifts={bitGift} onClick={onOpenGift} className="mt-4" />
+      )}
+    </div>
+  );
+};
+
 const Invite = () => {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
@@ -438,6 +571,22 @@ const Invite = () => {
   const [magicDietary, setMagicDietary] = useState(DEFAULT_DIETARY);
   const [magicSaving, setMagicSaving] = useState(false);
 
+  // סגירת אישורי ההגעה: לפי events.rsvp_deadline, או כשהשרת כבר דחה עדכון
+  // עם RSVP_CLOSED (למשל שעון מכשיר שמפגר אחרי השרת).
+  const [rsvpClosedByServer, setRsvpClosedByServer] = useState(false);
+  // מרנדר מחדש ברגע הסגירה, כך שדף שנשאר פתוח ננעל בלי רענון.
+  const [, setDeadlineTick] = useState(0);
+  const rsvpDeadline = eventData?.rsvp_deadline ?? null;
+  const rsvpClosed = rsvpClosedByServer || isRsvpClosed(rsvpDeadline);
+
+  useEffect(() => {
+    const ms = msUntilRsvpClose(rsvpDeadline);
+    // setTimeout נשבר מעל ~24.8 ימים (2^31-1 ms); דף לא נשאר פתוח כל כך הרבה.
+    if (ms === null || ms > 2 ** 31 - 1) return;
+    const timer = setTimeout(() => setDeadlineTick((n) => n + 1), ms + 1000);
+    return () => clearTimeout(timer);
+  }, [rsvpDeadline]);
+
   // Refs לאנימציות רקע
   const bgDecor1 = useRef(null);
   const bgDecor2 = useRef(null);
@@ -451,7 +600,7 @@ const Invite = () => {
           .from("events")
           // רק מה שהדף מציג — בלי owner_id/short_code שאין לאורח סיבה לקבל.
           .select(
-            "id, name, event_date, location, design_config, active_modules",
+            "id, name, event_date, location, design_config, active_modules, rsvp_deadline",
           )
           .eq("id", id)
           .single();
@@ -519,6 +668,10 @@ const Invite = () => {
           if (!isMounted) return;
           if (!applyError) {
             finalRow = (Array.isArray(applied) ? applied[0] : applied) || row;
+          } else if (isRsvpClosedError(applyError)) {
+            // קישור "לאישור/לביטול" שנלחץ אחרי הסגירה: לא נשמר כלום, והגיליון
+            // נפתח על כרטיס הסטטוס עם התשובה השמורה.
+            setRsvpClosedByServer(true);
           }
         }
 
@@ -801,6 +954,9 @@ const Invite = () => {
       ok = true;
     } catch (err) {
       console.error("Magic RSVP error:", err);
+      // הדף היה פתוח לפני הסגירה: הגיליון עובר לכרטיס הסטטוס, שמציג את מה
+      // שבאמת נשמר (row/saved כאן מתעדכנים גם אם חלק מהשלבים כבר עברו).
+      if (isRsvpClosedError(err)) setRsvpClosedByServer(true);
       showToast(RSVP_ERROR_COPY[rsvpErrorCode(err)], "error");
     } finally {
       if (row !== magicGuest) {
@@ -866,6 +1022,12 @@ const Invite = () => {
   // נשמרו שואלים קודם; יציאה מחזירה את הטיוטה למצב השמור.
   const requestCloseRsvp = () => {
     if (confirmDialog || giftOpen) return;
+    // אחרי הסגירה אין מה לשמור: טיוטה שנשארה פתוחה חוזרת בשקט למצב השמור.
+    if (rsvpClosed) {
+      if (magicGuest) loadMagicDraft(magicGuest, magicSavedCompanions);
+      setShowRsvp(false);
+      return;
+    }
     if (rsvpStep === RSVP_STEP_GUEST && magicGuest && magicDirty) {
       setConfirmDialog({
         title: "לצאת בלי לשמור?",
@@ -1009,6 +1171,7 @@ const Invite = () => {
       }, 4000);
     } catch (err) {
       console.error("Submit Error:", err);
+      if (isRsvpClosedError(err)) setRsvpClosedByServer(true);
       showToast(RSVP_ERROR_COPY[rsvpErrorCode(err)], "error");
     } finally {
       setIsSubmitting(false);
@@ -1037,6 +1200,14 @@ const Invite = () => {
   const bitGift = getGiftOptions(design_config, id, window.location.origin);
   // הספירה לאחור מכוונת לשלב הראשון (קבלת הפנים), לא לשעה קבועה.
   const startTime = schedule[0]?.time;
+  // אחרי הסגירה כל שלבי העריכה מוחלפים בכרטיס הסטטוס (null). מסך ההצלחה
+  // של הרשמה שכבר עברה נשאר — היא נשמרה לפני הסגירה.
+  const sheetStep =
+    rsvpClosed && rsvpStep !== RSVP_STEP_SUCCESS ? null : rsvpStep;
+  const contactUrl = contactWhatsAppUrl(
+    design_config?.contact_phone,
+    magicGuest?.guest_name,
+  );
 
   const renderTemplate = () => {
     if (template === "elegant") {
@@ -1126,6 +1297,7 @@ const Invite = () => {
               primaryColor={primaryColor}
               onOpenRsvp={openRsvp}
               isMagic={Boolean(magicGuest)}
+              rsvpClosed={rsvpClosed}
               navigate={navigate}
               bitGift={bitGift}
               onOpenGift={() => setGiftOpen(true)}
@@ -1212,6 +1384,7 @@ const Invite = () => {
                 primaryColor={primaryColor}
                 onOpenRsvp={openRsvp}
                 isMagic={Boolean(magicGuest)}
+                rsvpClosed={rsvpClosed}
                 bitGift={bitGift}
                 onOpenGift={() => setGiftOpen(true)}
                 navigate={navigate}
@@ -1306,6 +1479,7 @@ const Invite = () => {
             primaryColor={primaryColor}
             onOpenRsvp={openRsvp}
             isMagic={Boolean(magicGuest)}
+            rsvpClosed={rsvpClosed}
             navigate={navigate}
             bitGift={bitGift}
             onOpenGift={() => setGiftOpen(true)}
@@ -1346,7 +1520,20 @@ const Invite = () => {
             {/* Grab handle */}
             <div className="w-[52px] h-1.5 rounded-full bg-[#cfcabc] mx-auto mb-2 shadow-[inset_1px_1px_2px_rgba(0,0,0,0.12)]" />
 
-            {rsvpStep === RSVP_STEP_GUEST && magicGuest && (
+            {sheetStep === null && (
+              <RsvpClosedCard
+                guest={magicGuest}
+                party={magicSavedCompanions}
+                deadline={rsvpDeadline}
+                contactUrl={contactUrl}
+                primaryColor={primaryColor}
+                onClose={requestCloseRsvp}
+                bitGift={bitGift}
+                onOpenGift={() => setGiftOpen(true)}
+              />
+            )}
+
+            {sheetStep === RSVP_STEP_GUEST && magicGuest && (
               <div className="step-anim pt-4">
                 <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 bg-clay-well shadow-clay-inset-deep">
                   {magicGuest.status === "canceled" ? (
@@ -1586,7 +1773,7 @@ const Invite = () => {
               </div>
             )}
 
-            {rsvpStep === RSVP_STEP_MAGIC_DONE && magicGuest && (
+            {sheetStep === RSVP_STEP_MAGIC_DONE && magicGuest && (
               <div className="step-anim py-10 text-center" role="status">
                 <div className="w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-6 bg-clay-well shadow-clay-inset-deep">
                   {magicGuest.status === "confirmed" ? (
@@ -1633,7 +1820,7 @@ const Invite = () => {
               </div>
             )}
 
-            {rsvpStep === RSVP_STEP_FORM && (
+            {sheetStep === RSVP_STEP_FORM && (
               <form
                 onSubmit={handleVerifyBeforeSubmit}
                 className="step-anim pt-4"
@@ -1918,7 +2105,7 @@ const Invite = () => {
               </form>
             )}
 
-            {rsvpStep === RSVP_STEP_DUPLICATES && (
+            {sheetStep === RSVP_STEP_DUPLICATES && (
               <div className="step-anim pt-4 text-center">
                 <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 bg-clay-well shadow-clay-inset-deep">
                   <AlertTriangle size={40} className="text-amber-800" />
@@ -1973,7 +2160,7 @@ const Invite = () => {
               </div>
             )}
 
-            {rsvpStep === RSVP_STEP_SUCCESS && (
+            {sheetStep === RSVP_STEP_SUCCESS && (
               <div className="step-anim py-12 text-center">
                 <div className="w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-6 bg-clay-well shadow-clay-inset-deep">
                   {rsvpDeclining ? (

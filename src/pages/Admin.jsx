@@ -60,7 +60,17 @@ import {
   Trophy,
   Baby,
   Copy,
+  Lock,
+  LockOpen,
 } from "lucide-react";
+import RsvpStatusBadge from "../components/RsvpStatusBadge";
+import {
+  formatRsvpDeadline,
+  fromIsraelInputValue,
+  isRsvpClosed,
+  toIsraelInputValue,
+} from "../lib/rsvpDeadline";
+import { normalizeIsraeliPhone } from "../lib/phone";
 
 // סכומי האישורים לאולם: מנות בתשלום (מגיל 5 ומעלה) ותינוקות/ילדים עד גיל 5
 // (ללא מנה). PostgREST מחזיר עד 1000 שורות בבקשה, ולכן הקריאה בעמודים —
@@ -156,6 +166,113 @@ const mustAffectRows = async (query) => {
 const throwIfError = async (query) => {
   const { error } = await query;
   if (error) throw error;
+};
+
+// מועד סגירת אישורי ההגעה (events.rsvp_deadline) וטלפון לפניות של הרגע
+// האחרון (design_config.contact_phone). השדה נשמר עם "שמירה" כמו שאר הטופס;
+// "נעל עכשיו" / "פתח מחדש" נשמרים מיד (onApplyNow). השעה היא שעון ישראל.
+const RsvpDeadlineSettings = ({
+  deadline,
+  savedDeadline,
+  onDeadlineChange,
+  onApplyNow,
+  busy,
+  contactPhone,
+  onContactPhoneChange,
+}) => {
+  const closed = isRsvpClosed(deadline);
+  const unsaved = (deadline || null) !== (savedDeadline || null);
+  const phoneInvalid =
+    Boolean((contactPhone || "").trim()) &&
+    !normalizeIsraeliPhone(contactPhone);
+  return (
+    <div className="mt-4 p-4 bg-clay-surface rounded-xl border border-blue-100 space-y-4">
+      <div className="space-y-2">
+        <label
+          htmlFor="rsvp-deadline"
+          className="text-sm font-bold text-slate-800 block"
+        >
+          מועד סגירת אישורי הגעה
+        </label>
+        <p className="text-xs text-clay-muted">
+          אחרי המועד האורחים יראו את התשובה השמורה שלהם ולא יוכלו לשנות אותה
+          מהקישור. שעון ישראל. השאירו ריק ללא הגבלה.
+        </p>
+        <input
+          id="rsvp-deadline"
+          type="datetime-local"
+          value={toIsraelInputValue(deadline)}
+          onChange={(e) => onDeadlineChange(fromIsraelInputValue(e.target.value))}
+          disabled={busy}
+          className="w-full p-3 bg-clay-well shadow-clay-inset rounded-xl focus:ring-2 focus:ring-clay-ink/40 outline-none text-sm font-bold disabled:opacity-60"
+          dir="ltr"
+        />
+        <p
+          className={`text-xs font-bold ${closed ? "text-rose-700" : "text-emerald-800"}`}
+        >
+          {deadline
+            ? `${closed ? "נסגר ב" : "ייסגר ב"}${formatRsvpDeadline(deadline)}`
+            : "ללא מועד סגירה — האורחים יכולים לעדכן בכל עת"}
+          {unsaved && (
+            <span className="text-amber-700"> · יישמר בלחיצה על "שמירה"</span>
+          )}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => onApplyNow(new Date().toISOString())}
+          disabled={busy || (closed && !unsaved)}
+          className="flex-1 min-h-11 px-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 transition-colors disabled:opacity-50"
+        >
+          {busy ? (
+            <Loader2 size={16} className="animate-spin" />
+          ) : (
+            <Lock size={16} />
+          )}
+          נעל אישורי הגעה עכשיו
+        </button>
+        <button
+          type="button"
+          onClick={() => onApplyNow(null)}
+          disabled={busy || (!deadline && !savedDeadline)}
+          className="flex-1 min-h-11 px-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+        >
+          <LockOpen size={16} />
+          פתח מחדש / ללא הגבלה
+        </button>
+      </div>
+
+      <div className="space-y-2">
+        <label
+          htmlFor="contact-phone"
+          className="text-sm font-bold text-slate-800 block"
+        >
+          טלפון לפניות של הרגע האחרון (וואטסאפ)
+        </label>
+        <p className="text-xs text-clay-muted">
+          אחרי סגירת האישורים האורחים יקבלו כפתור וואטסאפ למספר הזה.
+        </p>
+        <input
+          id="contact-phone"
+          type="tel"
+          inputMode="tel"
+          value={contactPhone || ""}
+          onChange={(e) => onContactPhoneChange(e.target.value)}
+          placeholder="050-1234567"
+          aria-invalid={phoneInvalid}
+          className="w-full p-3 bg-clay-well shadow-clay-inset rounded-xl focus:ring-2 focus:ring-clay-ink/40 outline-none text-sm font-bold"
+          dir="ltr"
+        />
+        {phoneInvalid && (
+          <p className="text-xs font-bold text-rose-700">
+            מספר הטלפון אינו תקין
+          </p>
+        )}
+      </div>
+    </div>
+  );
 };
 
 // ה-DB שומר את ה-URL הציבורי של הקובץ, אבל storage.remove() צריך את הנתיב
@@ -374,7 +491,7 @@ const Admin = () => {
       const { data, error } = await supabase
         .from("events")
         .select(
-          "id, name, event_date, location, short_code, active_modules, design_config, created_at",
+          "id, name, event_date, location, short_code, active_modules, design_config, created_at, rsvp_deadline",
         )
         .eq("owner_id", ownerId)
         .order("created_at", { ascending: false });
@@ -424,6 +541,7 @@ const Admin = () => {
       event_date: event.event_date || "",
       location: event.location || "",
       short_code: event.short_code || "",
+      rsvp_deadline: event.rsvp_deadline ?? null,
       active_modules: {
         photo: false,
         seating: false,
@@ -456,6 +574,7 @@ const Admin = () => {
       event_date: "",
       location: "",
       short_code: "",
+      rsvp_deadline: null,
       active_modules: {
         photo: false,
         seating: false,
@@ -509,14 +628,21 @@ const Admin = () => {
       giftConfig.bit_link = giftConfig.bit_links.find(Boolean) || "";
       giftConfig.bit_phone = giftConfig.bit_phones.find(Boolean) || "";
     }
+    // טלפון לפניות של הרגע האחרון (מוצג לאורחים אחרי סגירת האישורים).
+    const contactPhone = (formData.design_config?.contact_phone || "").trim();
+    if (contactPhone && !normalizeIsraeliPhone(contactPhone)) {
+      return alert("מספר הטלפון ליצירת קשר אינו תקין.");
+    }
     const payloadToSave = {
       ...formData,
       short_code: formData.short_code
         ? formData.short_code.trim().toUpperCase()
         : null,
+      rsvp_deadline: formData.rsvp_deadline || null,
       design_config: {
         ...formData.design_config,
         ...giftConfig,
+        contact_phone: contactPhone,
       },
     };
 
@@ -543,6 +669,44 @@ const Admin = () => {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  // "נעל עכשיו" / "פתח מחדש": באירוע קיים נשמרים מיד (רק העמודה הזו, בלי
+  // שאר הטופס) — נעילה היא פעולה דחופה ולא אמורה לחכות ל"שמירה". באירוע חדש
+  // רק מעדכנים את הטופס, והערך נשמר עם יצירת האירוע.
+  const [deadlineSaving, setDeadlineSaving] = useState(false);
+  const applyRsvpDeadline = async (deadline) => {
+    if (!selectedEvent?.id) {
+      setFormData((prev) => ({ ...prev, rsvp_deadline: deadline }));
+      return;
+    }
+    setDeadlineSaving(true);
+    try {
+      await mustAffectRows(
+        supabase
+          .from("events")
+          .update({ rsvp_deadline: deadline })
+          .eq("id", selectedEvent.id),
+      );
+      setFormData((prev) => ({ ...prev, rsvp_deadline: deadline }));
+      setSelectedEvent((prev) => ({ ...prev, rsvp_deadline: deadline }));
+      setEvents((prev) =>
+        prev.map((event) =>
+          event.id === selectedEvent.id
+            ? { ...event, rsvp_deadline: deadline }
+            : event,
+        ),
+      );
+      showToast(
+        deadline ? "אישורי ההגעה ננעלו 🔒" : "אישורי ההגעה נפתחו מחדש",
+        "success",
+      );
+    } catch (error) {
+      console.error(error);
+      showToast(error.message || "שגיאה בעדכון מועד הסגירה", "error");
+    } finally {
+      setDeadlineSaving(false);
     }
   };
 
@@ -2205,9 +2369,16 @@ const Admin = () => {
                           <h4 className="font-black text-lg text-slate-800">
                             אישורי הגעה (RSVP)
                           </h4>
-                          <span className="text-xs font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">
-                            מערכת קצה לקצה
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">
+                              מערכת קצה לקצה
+                            </span>
+                            {formData.active_modules.rsvp && (
+                              <RsvpStatusBadge
+                                deadline={formData.rsvp_deadline}
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
                       <label className="relative inline-flex items-center justify-center min-h-11 min-w-11 cursor-pointer">
@@ -2242,6 +2413,28 @@ const Admin = () => {
                           <Users size={18} /> ניהול מוזמנים ואישורי הגעה
                         </button>
                       </div>
+                    )}
+                    {formData.active_modules.rsvp && (
+                      <RsvpDeadlineSettings
+                        deadline={formData.rsvp_deadline}
+                        savedDeadline={
+                          selectedEvent.isNew
+                            ? formData.rsvp_deadline
+                            : (selectedEvent.rsvp_deadline ?? null)
+                        }
+                        onDeadlineChange={(deadline) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            rsvp_deadline: deadline,
+                          }))
+                        }
+                        onApplyNow={applyRsvpDeadline}
+                        busy={deadlineSaving}
+                        contactPhone={formData.design_config?.contact_phone}
+                        onContactPhoneChange={(value) =>
+                          updateDesignConfig({ contact_phone: value })
+                        }
+                      />
                     )}
                   </div>
 
@@ -2896,6 +3089,7 @@ const Admin = () => {
             event_date: formData.event_date,
             location: formData.location,
             design_config: formData.design_config,
+            rsvp_deadline: formData.rsvp_deadline,
           }}
           onClose={() => setIsGuestListOpen(false)}
         />
