@@ -1013,13 +1013,44 @@ const Home = () => {
           {/* 1. Seating Card — first */}
           {active_modules.seating && (
             <div className={`${CLAY} p-6 relative overflow-hidden group`}>
-              <button
-                onClick={(e) => openInfo(e, "seating")}
-                className="absolute top-4 right-4 text-clay-muted hover:text-slate-600 z-10 w-11 h-11 flex items-center justify-center rounded-full bg-clay-surface shadow-clay-sm transition-all"
-                aria-label="מידע"
-              >
-                <Info size={18} />
-              </button>
+              {/* שורת כותרת: כפתור המידע הוא פריט בזרימה (בימין, תחילת השורה
+                  ב-RTL) ומולו ריווח באותו רוחב, כך שהכותרת ממורכזת ולעולם לא
+                  נכנסת מתחת לכפתור — גם כשהיא נשברת לשתי שורות בטלפון צר. */}
+              <div className="relative z-10 flex items-start gap-2 mb-4">
+                <button
+                  onClick={(e) => openInfo(e, "seating")}
+                  className="shrink-0 -mt-2 text-clay-muted hover:text-slate-600 w-11 h-11 flex items-center justify-center rounded-full bg-clay-surface shadow-clay-sm transition-all"
+                  aria-label="מידע"
+                >
+                  <Info size={18} />
+                </button>
+                <div className="flex-1 min-w-0 text-center">
+                  {myTable === null ? null : myTable.found && !mySeat ? (
+                    <>
+                      <h3 className="text-xl font-black text-slate-700 leading-tight">
+                        מצאנו כמה אורחים בשם הזה
+                      </h3>
+                      <p className="text-clay-muted text-sm font-medium mt-1">
+                        בחרו את הכרטיס שלכם:
+                      </p>
+                    </>
+                  ) : myTable.found ? (
+                    <h3 className="text-sm font-black text-clay-muted uppercase tracking-wider pt-2.5">
+                      השולחן שלך
+                    </h3>
+                  ) : (
+                    <>
+                      <h3 className="text-xl font-black text-slate-700 leading-tight">
+                        לא נמצא שולחן
+                      </h3>
+                      <p className="text-clay-muted text-sm font-medium mt-1">
+                        לא מצאנו את השם &quot;{guestNameStr}&quot;.
+                      </p>
+                    </>
+                  )}
+                </div>
+                <div className="shrink-0 w-11" aria-hidden="true" />
+              </div>
 
               {myTable === null ? (
                 <div className="flex justify-center py-6">
@@ -1033,12 +1064,6 @@ const Home = () => {
                 // כמה אורחים באותו שם: האורח בוחר את עצמו לפי השולחן ובני
                 // השולחן — את השותפים לשולחן הוא מזהה גם כשהשם זהה.
                 <div className="relative z-10">
-                  <h3 className="text-xl font-black text-slate-700 mb-1 pe-12">
-                    מצאנו כמה אורחים בשם הזה
-                  </h3>
-                  <p className="text-clay-muted text-sm font-medium mb-4">
-                    בחרו את הכרטיס שלכם:
-                  </p>
                   <div className="flex flex-col gap-3">
                     {seatMatches.map((match) => (
                       <button
@@ -1075,9 +1100,6 @@ const Home = () => {
                           style={{ color: accentOn(primary) }}
                         />
                       </div>
-                      <p className="text-clay-muted font-bold text-xs mb-1 uppercase tracking-wider">
-                        השולחן שלך
-                      </p>
                       <div
                         className="text-7xl font-black leading-none"
                         style={{
@@ -1119,13 +1141,7 @@ const Home = () => {
                   )}
                 </div>
               ) : (
-                <div className="text-center py-2">
-                  <h3 className="text-xl font-black text-slate-700 mb-1">
-                    לא נמצא שולחן
-                  </h3>
-                  <p className="text-clay-muted text-sm font-medium mb-5">
-                    לא מצאנו את השם &quot;{guestNameStr}&quot;.
-                  </p>
+                <div className="relative z-10 text-center">
                   <button
                     onClick={handleChangeName}
                     className="w-full text-slate-600 font-bold py-3.5 px-6 rounded-full transition-all flex justify-center items-center gap-2 bg-clay-surface shadow-clay-sm active:shadow-clay-pressed"
