@@ -26,11 +26,30 @@ export const safeFileName = (value, fallback = "file") => {
   return clean || fallback;
 };
 
+// image_url נכתב על ידי האורח (photos_insert_own בודק רק את guest_id), ולכן
+// לא סומכים עליו: מורידים רק מהתיקייה הציבורית של תמונות האירועים שלנו,
+// הסיומת נבחרת מרשימה סגורה, וקובץ שאינו תמונה/סרטון מדולג. אחרת שורה עם
+// image_url זדוני הייתה מכניסה ל-ZIP של המנהל קובץ הרצה.
+const MEDIA_PREFIX = supabase.storage
+  .from("event-assets")
+  .getPublicUrl("photos/").data.publicUrl;
+const VIDEO_EXTENSIONS = ["mp4", "webm", "mov"];
+
+const isTrustedMediaUrl = (url) =>
+  typeof url === "string" &&
+  url.startsWith(MEDIA_PREFIX) &&
+  !url.slice(MEDIA_PREFIX.length).includes("..");
+
 const extensionOf = (row) => {
-  const fromUrl = /\.([a-z0-9]{2,5})(?:\?|#|$)/i.exec(row.image_url || "")?.[1];
-  if (fromUrl) return fromUrl.toLowerCase();
-  return row.media_type === "video" ? "mp4" : "jpg";
+  if (row.media_type !== "video") return "jpg";
+  const fromUrl = /\.([a-z0-9]{2,5})(?:\?|#|$)/i
+    .exec(row.image_url || "")?.[1]
+    ?.toLowerCase();
+  return VIDEO_EXTENSIONS.includes(fromUrl) ? fromUrl : "mp4";
 };
+
+const isMediaBlob = (blob) =>
+  /^(image|video)\//.test(blob.type || "");
 
 export const countGalleryMedia = async (eventId) => {
   const { count, error } = await supabase
@@ -84,9 +103,13 @@ export const downloadGalleryZip = async ({ eventId, eventName, onProgress }) => 
   // מספר רץ לפי סדר הצילום, ואז שם הצלם: "001_דני כהן.jpg".
   const fetchOne = async (row, index) => {
     try {
+      if (!isTrustedMediaUrl(row.image_url)) {
+        throw new Error("untrusted media url");
+      }
       const res = await fetch(row.image_url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
+      if (!isMediaBlob(blob)) throw new Error(`unexpected type ${blob.type}`);
       const name = `${String(index + 1).padStart(pad, "0")}_${safeFileName(
         row.guest_name,
         "אורח",
