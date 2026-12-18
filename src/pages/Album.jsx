@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from "react";
-import { useParams } from "react-router-dom"; // הסרנו את useNavigate כי אין כפתור חזרה
+import { useNavigate, useParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import {
   Loader2,
@@ -11,7 +11,20 @@ import {
   Image as ImageIcon,
   MessageCircle,
   Quote,
+  UploadCloud,
+  Plus,
+  PenLine,
 } from "lucide-react";
+import { useToast } from "../components/Toast";
+import { safeGetItem, safeSetItem } from "../lib/safeStorage";
+import { getOrCreateDeviceId, isValidUUIDv4 } from "../utils/deviceId";
+import {
+  MAX_PHOTOS_PER_GUEST,
+  countMyPhotos,
+  isPhotoLimitError,
+  isUploadablePhoto,
+  uploadGuestPhoto,
+} from "../lib/photoUpload";
 import gsap from "gsap";
 import { useModalBehavior } from "../components/Modal";
 import VideoTile from "../components/VideoTile";
@@ -23,8 +36,20 @@ import { isVideoMedia } from "../lib/videoUtils";
 
 const PAGE_SIZE = 24;
 
+// הקישור היחיד לגלריה מוביל אורח חדש בשלושה שלבים: העלאת תמונות → ברכה →
+// הגלריה המלאה. מי שסיים או דילג על שלב הברכה מסומן כאן (לפי אירוע), וחוזר
+// בפעם הבאה ישר לגלריה. כפתורי ההעלאה והברכה נשארים בכותרת הגלריה.
+const FUNNEL_UPLOAD = "upload";
+const FUNNEL_BLESSING = "blessing";
+const funnelDoneKey = (eventId) => `album_funnel_done_${eventId}`;
+// שם להעלאה למי שלא נרשם באפליקציה. מפתח נפרד בכוונה: guest_name מסמן ב-Home
+// אורח רשום, וכתיבה אליו מכאן הייתה מדלגת לו על ההרשמה.
+const UPLOADER_NAME_KEY = "album_uploader_name";
+
 const Album = () => {
   const { id } = useParams();
+  const navigate = useNavigate();
+  const { showToast } = useToast();
 
   const [eventData, setEventData] = useState(null);
   useEventBackdrop(eventData?.design_config?.colors?.background);
@@ -45,6 +70,17 @@ const Album = () => {
   });
   const photosCursor = useRef(null);
   const blessingsCursor = useRef(null);
+
+  // null = הגלריה המלאה; FUNNEL_UPLOAD / FUNNEL_BLESSING = שלבי הפתיחה.
+  const [funnelStep, setFunnelStep] = useState(null);
+  const [justUploaded, setJustUploaded] = useState(false);
+  // null כשאין העלאה; { done, total } בזמן העלאה.
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [myPhotoCount, setMyPhotoCount] = useState(0);
+  const registeredName = safeGetItem("guest_name") || "";
+  const [uploaderName, setUploaderName] = useState(
+    () => registeredName || safeGetItem(UPLOADER_NAME_KEY) || "",
+  );
 
   const headerRef = useRef(null);
   const gridRef = useRef(null);
@@ -115,6 +151,22 @@ const Album = () => {
         if (!isMounted) return;
         setEventData(event);
 
+        // שלבי הפתיחה רק למי שעוד לא סיים אותם, ורק עם המודולים הפעילים:
+        // בלי "כל אחד צלם" מתחילים בברכה, ובלי שניהם — ישר לגלריה.
+        const photoOn = Boolean(event.active_modules?.photo);
+        const blessingsOn = Boolean(event.active_modules?.blessings);
+        if (safeGetItem(funnelDoneKey(id)) !== "1") {
+          setFunnelStep(
+            photoOn ? FUNNEL_UPLOAD : blessingsOn ? FUNNEL_BLESSING : null,
+          );
+        }
+        const deviceId = getOrCreateDeviceId();
+        if (photoOn && isValidUUIDv4(deviceId)) {
+          countMyPhotos(id, deviceId)
+            .then((count) => isMounted && setMyPhotoCount(count))
+            .catch((error) => console.error(error));
+        }
+
         const photosLoaded = await fetchPhotos({ reset: true });
         const blessingsLoaded = event.active_modules?.blessings
           ? await fetchBlessings({ reset: true })
@@ -159,7 +211,10 @@ const Album = () => {
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
+    // funnelStep: ה-sentinel קיים רק בגלריה המלאה, ולכן מתחברים מחדש כשהיא
+    // נחשפת אחרי שלבי הפתיחה.
   }, [
+    funnelStep,
     activeTab,
     photosHasMore,
     blessingsHasMore,
@@ -217,7 +272,7 @@ const Album = () => {
       );
       return () => tween.kill();
     }
-  }, [loading, activeTab, photos.length, blessings.length]);
+  }, [loading, funnelStep, activeTab, photos.length, blessings.length]);
 
   // Lightbox keyboard: Escape closes; arrows step through photos (this screen
   // lays the "next" control on the right, so ArrowRight advances).
@@ -268,6 +323,125 @@ const Album = () => {
   // משיכת צבע המיתוג מהאירוע (המשטח קבוע בסגנון חימר)
   const primaryColor =
     eventData.design_config?.colors?.primary || DEFAULT_PRIMARY;
+  const photoOn = Boolean(eventData.active_modules?.photo);
+  const blessingsOn = Boolean(eventData.active_modules?.blessings);
+  const atPhotoLimit = myPhotoCount >= MAX_PHOTOS_PER_GUEST;
+
+  const finishFunnel = () => {
+    safeSetItem(funnelDoneKey(id), "1");
+    setFunnelStep(null);
+    setActiveTab("photos");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  // גם "כן, לכתוב ברכה" מסמן את הפתיחה כגמורה: עמוד הברכה מחזיר לכאן
+  // (from=album), ואז נפתחת ישר הגלריה המלאה.
+  const goToBlessing = () => {
+    safeSetItem(funnelDoneKey(id), "1");
+    navigate(`/blessing?event=${id}&from=album`);
+  };
+
+  // העלאה מרובה, תמונה אחרי תמונה (כל אחת נדחסת בדפדפן — במקביל זה היה מעמיס
+  // על טלפון חלש). קובץ שנכשל מדולג; מכסת 10 התמונות נאכפת גם כאן וגם בשרת.
+  // מחזיר כמה תמונות עלו.
+  const uploadFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length || uploadProgress) return 0;
+
+    const valid = files.filter(isUploadablePhoto);
+    const invalidCount = files.length - valid.length;
+    const remaining = MAX_PHOTOS_PER_GUEST - myPhotoCount;
+    if (remaining <= 0) {
+      showToast(`הגעתם למגבלת ${MAX_PHOTOS_PER_GUEST} תמונות`, "warning");
+      return 0;
+    }
+    const batch = valid.slice(0, remaining);
+    if (!batch.length) {
+      showToast("יש לבחור תמונות (JPG, PNG, WEBP) עד 15MB", "error");
+      return 0;
+    }
+
+    const name = uploaderName.trim();
+    if (!registeredName && name) safeSetItem(UPLOADER_NAME_KEY, name);
+    const guestId = getOrCreateDeviceId();
+
+    const added = [];
+    let failed = 0;
+    let limitHit = valid.length > batch.length;
+    setUploadProgress({ done: 0, total: batch.length });
+    for (let i = 0; i < batch.length; i++) {
+      try {
+        added.push(
+          await uploadGuestPhoto({
+            eventId: id,
+            guestId,
+            guestName: name,
+            file: batch[i],
+          }),
+        );
+      } catch (error) {
+        console.error(error);
+        if (isPhotoLimitError(error)) {
+          limitHit = true;
+          break;
+        }
+        failed += 1;
+      }
+      setUploadProgress({ done: i + 1, total: batch.length });
+    }
+    setUploadProgress(null);
+
+    if (added.length) {
+      const ids = new Set(added.map((row) => row.id));
+      // החדשה ביותר ראשונה, כמו סדר הגלריה.
+      setPhotos((prev) => [
+        ...[...added].reverse(),
+        ...prev.filter((p) => !ids.has(p.id)),
+      ]);
+      setMyPhotoCount((count) => count + added.length);
+    }
+
+    const notes = [];
+    if (failed) notes.push(`${failed} לא הועלו`);
+    if (invalidCount) notes.push(`${invalidCount} אינם תמונה נתמכת`);
+    if (limitHit) notes.push(`הגעתם למגבלת ${MAX_PHOTOS_PER_GUEST} תמונות`);
+    if (added.length) {
+      showToast(
+        `${added.length === 1 ? "התמונה הועלתה" : `${added.length} תמונות הועלו`} ✓${
+          notes.length ? ` · ${notes.join(" · ")}` : ""
+        }`,
+        notes.length ? "warning" : "success",
+      );
+    } else {
+      showToast(
+        notes.length ? `ההעלאה נכשלה · ${notes.join(" · ")}` : "ההעלאה נכשלה",
+        "error",
+      );
+    }
+    return added.length;
+  };
+
+  const handleUploadInput = async (e, { fromFunnel = false } = {}) => {
+    const input = e.target;
+    const files = Array.from(input.files || []);
+    input.value = "";
+    const uploaded = await uploadFiles(files);
+    if (fromFunnel && uploaded > 0) {
+      if (blessingsOn) {
+        setJustUploaded(true);
+        setFunnelStep(FUNNEL_BLESSING);
+      } else {
+        finishFunnel();
+      }
+    }
+  };
+
+  const skipUpload = () =>
+    blessingsOn ? setFunnelStep(FUNNEL_BLESSING) : finishFunnel();
+
+  const uploadLabel = uploadProgress
+    ? `מעלה ${uploadProgress.done} מתוך ${uploadProgress.total}...`
+    : null;
 
   return (
     <div
@@ -334,8 +508,54 @@ const Album = () => {
           </h1>
         </div>
 
+        {/* שלב 3: העלאה וברכה נשארים זמינים גם אחרי שלבי הפתיחה */}
+        {!funnelStep && (photoOn || blessingsOn) && (
+          <div className="relative z-10 flex flex-wrap justify-center gap-2 mt-7">
+            {photoOn && (
+              <label
+                className={`min-h-11 flex items-center gap-1.5 px-5 rounded-full font-bold text-sm bg-white/20 shadow-[inset_2px_2px_5px_rgba(255,255,255,0.3),inset_-2px_-2px_5px_rgba(0,0,0,0.1)] transition-all ${
+                  uploadProgress || atPhotoLimit
+                    ? "opacity-70 cursor-default"
+                    : "cursor-pointer active:scale-95 hover:bg-white/30"
+                }`}
+                title={
+                  atPhotoLimit
+                    ? `הגעתם למגבלת ${MAX_PHOTOS_PER_GUEST} תמונות`
+                    : undefined
+                }
+              >
+                {uploadProgress ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Plus size={16} />
+                )}
+                <span role={uploadProgress ? "status" : undefined}>
+                  {uploadLabel || "העלאת תמונות"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={Boolean(uploadProgress) || atPhotoLimit}
+                  onChange={(e) => handleUploadInput(e)}
+                  className="sr-only"
+                />
+              </label>
+            )}
+            {blessingsOn && (
+              <button
+                type="button"
+                onClick={goToBlessing}
+                className="min-h-11 flex items-center gap-1.5 px-5 rounded-full font-bold text-sm bg-white/20 shadow-[inset_2px_2px_5px_rgba(255,255,255,0.3),inset_-2px_-2px_5px_rgba(0,0,0,0.1)] hover:bg-white/30 active:scale-95 transition-all"
+              >
+                <PenLine size={16} /> הוספת ברכה
+              </button>
+            )}
+          </div>
+        )}
+
         {/* טאבים עם אנימציות חלקות */}
-        {eventData.active_modules?.blessings && (
+        {!funnelStep && blessingsOn && (
           <div className="flex bg-[var(--hero-chip)] p-2 rounded-full mt-10 shadow-[inset_2px_2px_5px_rgba(0,0,0,0.14),inset_-2px_-2px_5px_rgba(255,255,255,0.15)] gap-2">
             <button
               onClick={() => setActiveTab("photos")}
@@ -370,8 +590,170 @@ const Album = () => {
       </div>
 
       <div className="relative z-20 px-4 md:px-8 -mt-10 pb-32 max-w-[1800px] mx-auto">
+        {/* שלבים 1-2: העלאה → ברכה, לפני הגלריה המלאה */}
+        {funnelStep && (
+          <div
+            className="max-w-md mx-auto rounded-clay-lg p-7 text-center bg-clay-surface shadow-clay-lg"
+            style={{
+              animation: "bounce-in 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)",
+            }}
+          >
+            {/* מחוון שלבים: שתי נקודות כשיש גם העלאה וגם ברכה */}
+            {photoOn && blessingsOn && (
+              <div
+                className="flex justify-center gap-2 mb-5"
+                aria-label={`שלב ${funnelStep === FUNNEL_UPLOAD ? 1 : 2} מתוך 2`}
+              >
+                {[FUNNEL_UPLOAD, FUNNEL_BLESSING].map((step) => (
+                  <span
+                    key={step}
+                    className={`h-2 rounded-full transition-all ${
+                      step === funnelStep ? "w-7" : "w-2 bg-clay-well-deep"
+                    }`}
+                    style={
+                      step === funnelStep
+                        ? { backgroundColor: accentOn(primaryColor) }
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-5 bg-clay-well shadow-clay-inset-deep">
+              {funnelStep === FUNNEL_UPLOAD ? (
+                <UploadCloud size={36} style={{ color: accentOn(primaryColor) }} />
+              ) : (
+                <MessageCircle
+                  size={34}
+                  style={{ color: accentOn(primaryColor) }}
+                />
+              )}
+            </div>
+
+            {funnelStep === FUNNEL_UPLOAD ? (
+              <>
+                <h2
+                  className="text-2xl font-black text-slate-700 leading-snug mb-1"
+                  style={{ fontFamily: "'Assistant', sans-serif" }}
+                >
+                  תודה שחגגתם איתנו!
+                </h2>
+                <p className="text-slate-600 font-medium mb-6">
+                  יש לכם תמונות או סרטונים מהאירוע?
+                </p>
+
+                {!registeredName && (
+                  <div className="mb-4 text-right">
+                    <label
+                      htmlFor="album-uploader-name"
+                      className="block text-xs font-bold text-clay-muted pr-2 mb-1"
+                    >
+                      השם שלכם (יופיע ליד התמונות)
+                    </label>
+                    <input
+                      id="album-uploader-name"
+                      type="text"
+                      value={uploaderName}
+                      onChange={(e) => setUploaderName(e.target.value)}
+                      maxLength={60}
+                      placeholder="לא חובה"
+                      disabled={Boolean(uploadProgress)}
+                      className="w-full p-4 rounded-clay-field bg-clay-well shadow-clay-inset outline-none focus:ring-2 focus:ring-clay-ink/30 font-medium text-slate-700"
+                    />
+                  </div>
+                )}
+
+                {uploadProgress && (
+                  <div className="mb-4" role="status">
+                    <p className="text-sm font-bold text-slate-600 mb-2 tabular-nums">
+                      {uploadLabel}
+                    </p>
+                    <div className="h-2.5 rounded-full bg-clay-well shadow-clay-inset overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            8,
+                            (uploadProgress.done / uploadProgress.total) * 100,
+                          )}%`,
+                          backgroundColor: accentOn(primaryColor),
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <label
+                  className={`w-full min-h-14 flex items-center justify-center gap-2 font-black text-lg rounded-full transition-all ${
+                    uploadProgress || atPhotoLimit
+                      ? "opacity-60 cursor-default"
+                      : "cursor-pointer active:scale-[0.97]"
+                  }`}
+                  style={clayButtonStyle(primaryColor)}
+                >
+                  {uploadProgress ? (
+                    <Loader2 size={22} className="animate-spin" />
+                  ) : (
+                    <UploadCloud size={22} />
+                  )}
+                  העלאת תמונות
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={Boolean(uploadProgress) || atPhotoLimit}
+                    onChange={(e) => handleUploadInput(e, { fromFunnel: true })}
+                    className="sr-only"
+                  />
+                </label>
+                <p className="mt-2 text-xs font-bold text-clay-muted">
+                  {atPhotoLimit
+                    ? `הגעתם למגבלת ${MAX_PHOTOS_PER_GUEST} תמונות`
+                    : `אפשר לבחור כמה תמונות יחד · עד ${MAX_PHOTOS_PER_GUEST} לאורח`}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={skipUpload}
+                  disabled={Boolean(uploadProgress)}
+                  className="mt-4 w-full min-h-12 rounded-full font-bold text-slate-600 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all disabled:opacity-50"
+                >
+                  {atPhotoLimit ? "המשך" : "אין לי תמונות להעלות"}
+                </button>
+              </>
+            ) : (
+              <>
+                <h2
+                  className="text-2xl font-black text-slate-700 leading-snug mb-6"
+                  style={{ fontFamily: "'Assistant', sans-serif" }}
+                >
+                  {justUploaded
+                    ? "תודה על התמונות! תרצו להשאיר לנו גם ברכה?"
+                    : "תרצו להשאיר לנו ברכה?"}
+                </h2>
+                <button
+                  type="button"
+                  onClick={goToBlessing}
+                  className="w-full min-h-14 flex items-center justify-center gap-2 font-black text-lg rounded-full active:scale-[0.97] transition-all"
+                  style={clayButtonStyle(primaryColor)}
+                >
+                  <PenLine size={20} /> כן, לכתוב ברכה
+                </button>
+                <button
+                  type="button"
+                  onClick={finishFunnel}
+                  className="mt-4 w-full min-h-12 rounded-full font-bold text-slate-600 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all"
+                >
+                  לא עכשיו, לגלריה המלאה
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
         {/* תצוגת תמונות */}
-        {activeTab === "photos" &&
+        {!funnelStep && activeTab === "photos" &&
           (photos.length === 0 && !loadFailed.photos ? (
             <div className="text-center py-20 bg-clay-surface rounded-clay shadow-clay max-w-lg mx-auto">
               <ImageIcon
@@ -438,7 +820,7 @@ const Album = () => {
           ))}
 
         {/* תצוגת ברכות */}
-        {activeTab === "blessings" &&
+        {!funnelStep && activeTab === "blessings" &&
           (blessings.length === 0 && !loadFailed.blessings ? (
             <div className="text-center py-20 bg-clay-surface rounded-clay shadow-clay max-w-lg mx-auto">
               <MessageCircle
@@ -505,8 +887,9 @@ const Album = () => {
           ))}
 
         {/* Infinite-scroll sentinel for the active tab */}
-        {((activeTab === "photos" && photosHasMore) ||
-          (activeTab === "blessings" && blessingsHasMore)) &&
+        {!funnelStep &&
+          ((activeTab === "photos" && photosHasMore) ||
+            (activeTab === "blessings" && blessingsHasMore)) &&
           (loadFailed[activeTab] ? (
             <div className="flex flex-col items-center gap-3 py-10">
               <p className="text-clay-muted font-bold text-sm">

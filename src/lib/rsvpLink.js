@@ -53,6 +53,9 @@ export const decodeGuestCode = (code) => {
 export const buildInviteLink = (origin, eventId) =>
   `${origin}/i/${encodeGuestCode(eventId)}`;
 
+// הקישור היחיד לגלריה הדיגיטלית (העלאה → ברכה → גלריה מלאה), לשיתוף בוואטסאפ.
+export const buildAlbumLink = (origin, eventId) => `${origin}/album/${eventId}`;
+
 // בלי status: קישור "צפייה ועדכון" — פותח את ההזמנה האישית של האורח (וכל
 // החבורה) בלי להחיל אישור או ביטול. עם status: הלחיצה עצמה היא התשובה.
 export const buildRsvpLink = (origin, guestId, status) => {

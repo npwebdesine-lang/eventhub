@@ -97,8 +97,7 @@ const fetchConfirmedGuestTotals = async (eventId) => {
     if (!data || data.length < GUEST_TOTALS_PAGE) return totals;
   }
 };
-import JSZip from "jszip";
-import { saveAs } from "file-saver";
+import { countGalleryMedia, downloadGalleryZip } from "../lib/galleryZip";
 import AdminQRGenerator from "./AdminQRGenerator";
 import {
   CLAY_CARD,
@@ -108,7 +107,7 @@ import {
 } from "../lib/clay";
 import { CLAY_PAGE_HEX } from "../lib/colors";
 import { isAllowedImageType } from "../lib/imageUtils";
-import { buildInviteLink } from "../lib/rsvpLink";
+import { buildAlbumLink, buildInviteLink } from "../lib/rsvpLink";
 import {
   buildGeneralInviteMessage,
   buildWhatsAppSendUrl,
@@ -328,7 +327,11 @@ const Admin = () => {
   const [galleryPhotos, setGalleryPhotos] = useState([]);
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryHasMore, setGalleryHasMore] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
+  // null כשאין הורדה; { done, total } בזמן הורדת ה-ZIP.
+  const [zipProgress, setZipProgress] = useState(null);
+  // סה"כ התמונות והסרטונים באירוע (לא רק מה שנטען בעמוד הנוכחי של הגלריה).
+  const [galleryTotal, setGalleryTotal] = useState(null);
+  const [galleryLinkCopied, setGalleryLinkCopied] = useState(false);
 
   const [copiedEventId, setCopiedEventId] = useState(null);
   const [copiedInviteId, setCopiedInviteId] = useState(null);
@@ -876,34 +879,57 @@ const Admin = () => {
     setIsGalleryOpen(true);
     setGalleryPhotos([]);
     setGalleryHasMore(false);
+    setGalleryTotal(null);
     loadGalleryPage();
+    const eventId = selectedEvent?.id;
+    countGalleryMedia(eventId)
+      .then((count) => {
+        if (activeEventIdRef.current === eventId) setGalleryTotal(count);
+      })
+      .catch((error) => console.error(error));
   };
 
-  // ה-ZIP צריך את כל התמונות, לא רק את העמודים שנטענו לגלריה.
-  const downloadAlbum = async () => {
-    setDownloadingZip(true);
+  // ה-ZIP צריך את כל התמונות, לא רק את העמודים שנטענו לגלריה. קובץ שנכשל
+  // מדולג (ראו lib/galleryZip.js), והמנהל מקבל ספירה של מה שלא נכנס.
+  const downloadGallery = async () => {
+    if (zipProgress) return;
+    setZipProgress({ done: 0, total: galleryTotal ?? 0 });
     try {
-      const { data: allPhotos, error } = await supabase
-        .from("photos")
-        .select("image_url, guest_name")
-        .eq("event_id", selectedEvent.id)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      const zip = new JSZip();
-      const imgFolder = zip.folder(`Album_${formData.name}`);
-      await Promise.all(
-        (allPhotos || []).map(async (p, i) => {
-          const res = await fetch(p.image_url);
-          const blob = await res.blob();
-          imgFolder.file(`${p.guest_name}_${i + 1}.jpg`, blob);
-        }),
-      );
-      const content = await zip.generateAsync({ type: "blob" });
-      saveAs(content, `${formData.name}_Photos.zip`);
+      const { total, added, failed } = await downloadGalleryZip({
+        eventId: selectedEvent.id,
+        eventName: formData.name,
+        onProgress: setZipProgress,
+      });
+      setGalleryTotal(total);
+      if (total === 0) {
+        showToast("עדיין אין תמונות באלבום", "warning");
+      } else if (added === 0) {
+        showToast("לא הצלחנו להוריד אף קובץ. נסו שוב.", "error");
+      } else if (failed > 0) {
+        showToast(
+          `הורדו ${added} קבצים. ${failed} לא הצליחו ודולגו.`,
+          "warning",
+        );
+      } else {
+        showToast(`הורדו ${added} קבצים ✓`, "success");
+      }
     } catch (error) {
       console.error(error);
+      showToast("שגיאה בהכנת קובץ ה-ZIP", "error");
     } finally {
-      setDownloadingZip(false);
+      setZipProgress(null);
+    }
+  };
+
+  const copyGalleryLink = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        buildAlbumLink(window.location.origin, selectedEvent.id),
+      );
+      setGalleryLinkCopied(true);
+      setTimeout(() => setGalleryLinkCopied(false), 2000);
+    } catch {
+      showToast("לא ניתן להעתיק", "error");
     }
   };
   const handleDeletePhoto = async (photo) => {
@@ -916,6 +942,7 @@ const Admin = () => {
       return;
     }
     setGalleryPhotos((prev) => prev.filter((p) => p.id !== photo.id));
+    setGalleryTotal((prev) => (prev ? prev - 1 : prev));
     setEventStats((prev) => ({
       ...prev,
       photos: Math.max(0, prev.photos - 1),
@@ -3099,15 +3126,59 @@ const Admin = () => {
 
       {isGalleryOpen && (
         <div className="fixed inset-0 z-[200] bg-slate-900/90 flex flex-col animate-in fade-in duration-300">
-          <div className="p-6 md:p-8 pt-[calc(1.5rem+env(safe-area-inset-top))] md:pt-[calc(2rem+env(safe-area-inset-top))] flex justify-between items-center bg-clay-surface">
-            <div>
+          {/* במובייל: כותרת + סגירה בשורה הראשונה, הפעולות ברוחב מלא בשורה
+              השנייה. מ-md הכל בשורה אחת. */}
+          <div className="p-6 md:p-8 pt-[calc(1.5rem+env(safe-area-inset-top))] md:pt-[calc(2rem+env(safe-area-inset-top))] flex flex-wrap items-center gap-x-4 gap-y-3 bg-clay-surface">
+            <div className="min-w-0 flex-1">
               <h2 className="text-3xl font-black text-slate-800">
                 גלריית האירוע
               </h2>
+              {galleryTotal !== null && (
+                <p className="mt-1 text-sm font-bold text-clay-muted">
+                  {galleryTotal} תמונות וסרטונים
+                </p>
+              )}
+            </div>
+            <div className="order-3 flex w-full flex-wrap gap-3 md:order-2 md:w-auto">
+              <button
+                type="button"
+                onClick={downloadGallery}
+                disabled={Boolean(zipProgress) || galleryTotal === 0}
+                aria-busy={Boolean(zipProgress)}
+                className={`${CLAY_INK_BUTTON} flex flex-1 items-center justify-center gap-2 rounded-xl px-4 min-h-11 font-bold disabled:opacity-60 md:flex-none`}
+              >
+                {zipProgress ? (
+                  <>
+                    <Loader2 size={18} className="animate-spin" />
+                    <span role="status" className="tabular-nums">
+                      {zipProgress.total
+                        ? `מוריד ${zipProgress.done} מתוך ${zipProgress.total}...`
+                        : "מכין את הרשימה..."}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <DownloadCloud size={18} />
+                    הורד הכל (ZIP)
+                    {galleryTotal ? (
+                      <span className="tabular-nums">· {galleryTotal}</span>
+                    ) : null}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={copyGalleryLink}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl px-4 min-h-11 font-bold text-slate-700 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all md:flex-none"
+              >
+                {galleryLinkCopied ? <Check size={18} /> : <Link size={18} />}
+                {galleryLinkCopied ? "הקישור הועתק" : "העתק קישור לגלריה"}
+              </button>
             </div>
             <button
               onClick={() => setIsGalleryOpen(false)}
-              className="bg-clay-chip text-slate-600 p-3 rounded-xl"
+              aria-label="סגירת הגלריה"
+              className="order-2 bg-clay-chip text-slate-600 p-3 rounded-xl md:order-3"
             >
               <X size={24} />
             </button>

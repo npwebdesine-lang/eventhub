@@ -52,7 +52,14 @@ const BlessingModule = () => {
   const [searchParams] = useSearchParams();
   const param = searchParams.get("event");
   if (param && isValidUUIDv4(param)) {
-    return <BlessingForm key={param} eventId={param} />;
+    // from=album: הגיעו מהגלריה הדיגיטלית (/album/:id), ולשם גם חוזרים.
+    return (
+      <BlessingForm
+        key={param}
+        eventId={param}
+        fromAlbum={searchParams.get("from") === "album"}
+      />
+    );
   }
   const lastEventId = getLastEventId();
   return (
@@ -63,8 +70,9 @@ const BlessingModule = () => {
   );
 };
 
-const BlessingForm = ({ eventId }) => {
+const BlessingForm = ({ eventId, fromAlbum }) => {
   const navigate = useNavigate();
+  const backPath = fromAlbum ? `/album/${eventId}` : `/event/${eventId}`;
   const { showToast } = useToast();
 
   const [eventData, setEventData] = useState(null);
@@ -269,9 +277,9 @@ const BlessingForm = ({ eventId }) => {
             </div>
           </div>
           <button
-            onClick={() => navigate(`/event/${eventId}`)}
+            onClick={() => navigate(backPath)}
             className="shrink-0 p-3 rounded-full text-clay-muted bg-clay-surface shadow-clay-md active:shadow-clay-pressed transition-all"
-            aria-label="חזרה לאירוע"
+            aria-label={fromAlbum ? "חזרה לגלריה" : "חזרה לאירוע"}
           >
             <ChevronRight size={24} />
           </button>
@@ -317,11 +325,11 @@ const BlessingForm = ({ eventId }) => {
                 כתבו ברכה נוספת
               </button>
               <button
-                onClick={() => navigate(`/event/${eventId}`)}
+                onClick={() => navigate(backPath)}
                 className="w-full py-4 text-white font-black rounded-full transition-all active:scale-95"
                 style={clayButtonStyle(primaryColor)}
               >
-                חזרה לאירוע
+                {fromAlbum ? "לגלריה המלאה" : "חזרה לאירוע"}
               </button>
             </div>
           ) : (
