@@ -1,5 +1,5 @@
 import { getScheduleTime } from "./eventSchedule";
-import { buildInviteLink, buildRsvpLink } from "./rsvpLink";
+import { buildAlbumLink, buildInviteLink, buildRsvpLink } from "./rsvpLink";
 
 // הודעות וואטסאפ שבעלי השמחה שולחים לאורחים:
 //   buildMagicLinkMessage    — קישור קסם אישי /r/<code>, לאורח אחד או לחבורה
@@ -107,6 +107,24 @@ export const buildMagicLinkMessage = ({
     url,
     "",
     "מחכים לראותכם ברחבה! 🥂💃🕺",
+  ].join("\n");
+};
+
+// הודעת תודה אחרי האירוע, עם הקישור היחיד לגלריה הדיגיטלית (/album/<id>):
+// שם האורח מעלה תמונות, משאיר ברכה ורואה את כל הרגעים.
+// event: { id, name }. albumUrl: אופציונלי; בלעדיו נבנה מ-origin + event.id.
+export const buildGalleryThankYouMessage = ({ event, albumUrl, origin }) => {
+  const eventName = clean(event?.name);
+  const galleryUrl = albumUrl || buildAlbumLink(origin, event.id);
+  // בלי שם אירוע "ב${eventName}" היה יוצא "ב —"; אז "באירוע שלנו".
+  const inEvent = eventName ? `ב${eventName}` : "באירוע שלנו";
+
+  return [
+    "היי לכולם! ❤️",
+    `תודה ענקית שבאתם לחגוג ולשמוח איתנו ${inEvent} — היה פשוט בלתי נשכח!`,
+    "",
+    "אם צילמתם תמונות מהאירוע, נשמח ממש שתעלו אותן לאלבום המשותף שלנו (ואפשר גם להשאיר לנו ברכה קטנה בדרך 😊), ומשם תוכלו להיכנס לגלריה הדיגיטלית המלאה של כל התמונות מהערב:",
+    galleryUrl,
   ].join("\n");
 };
 

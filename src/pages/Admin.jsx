@@ -109,6 +109,7 @@ import { CLAY_PAGE_HEX } from "../lib/colors";
 import { isAllowedImageType } from "../lib/imageUtils";
 import { buildAlbumLink, buildInviteLink } from "../lib/rsvpLink";
 import {
+  buildGalleryThankYouMessage,
   buildGeneralInviteMessage,
   buildWhatsAppSendUrl,
 } from "../lib/rsvpMessage";
@@ -331,7 +332,7 @@ const Admin = () => {
   const [zipProgress, setZipProgress] = useState(null);
   // סה"כ התמונות והסרטונים באירוע (לא רק מה שנטען בעמוד הנוכחי של הגלריה).
   const [galleryTotal, setGalleryTotal] = useState(null);
-  const [galleryLinkCopied, setGalleryLinkCopied] = useState(false);
+  const [galleryLinkCopied, setGalleryLinkCopied] = useState(null);
 
   const [copiedEventId, setCopiedEventId] = useState(null);
   const [copiedInviteId, setCopiedInviteId] = useState(null);
@@ -921,13 +922,20 @@ const Admin = () => {
     }
   };
 
-  const copyGalleryLink = async () => {
+  // "link" | "message" | null — איזה משני כפתורי ההעתקה הצליח זה עתה.
+  const copyGalleryText = async (kind) => {
+    const origin = window.location.origin;
+    const text =
+      kind === "message"
+        ? buildGalleryThankYouMessage({
+            event: { id: selectedEvent.id, name: formData?.name },
+            origin,
+          })
+        : buildAlbumLink(origin, selectedEvent.id);
     try {
-      await navigator.clipboard.writeText(
-        buildAlbumLink(window.location.origin, selectedEvent.id),
-      );
-      setGalleryLinkCopied(true);
-      setTimeout(() => setGalleryLinkCopied(false), 2000);
+      await navigator.clipboard.writeText(text);
+      setGalleryLinkCopied(kind);
+      setTimeout(() => setGalleryLinkCopied(null), 2000);
     } catch {
       showToast("לא ניתן להעתיק", "error");
     }
@@ -3166,13 +3174,34 @@ const Admin = () => {
                   </>
                 )}
               </button>
+              {/* הפעולה הראשית: הודעת תודה מוכנה עם קישור הגלריה */}
               <button
                 type="button"
-                onClick={copyGalleryLink}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl px-4 min-h-11 font-bold text-slate-700 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all md:flex-none"
+                onClick={() => copyGalleryText("message")}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl px-4 min-h-11 font-bold text-white bg-[#1f8f4e] hover:bg-[#1a7b43] shadow-clay-btn transition-all md:flex-none"
               >
-                {galleryLinkCopied ? <Check size={18} /> : <Link size={18} />}
-                {galleryLinkCopied ? "הקישור הועתק" : "העתק קישור לגלריה"}
+                {galleryLinkCopied === "message" ? (
+                  <Check size={18} />
+                ) : (
+                  <MessageCircle size={18} />
+                )}
+                {galleryLinkCopied === "message"
+                  ? "ההודעה הועתקה"
+                  : "העתק הודעה לוואטסאפ"}
+              </button>
+              {/* משני: הקישור בלבד */}
+              <button
+                type="button"
+                onClick={() => copyGalleryText("link")}
+                title="העתק קישור לגלריה בלבד"
+                className="flex items-center justify-center gap-1.5 rounded-xl px-3 min-h-11 text-sm font-bold text-slate-700 bg-clay-chip shadow-clay-md active:shadow-clay-pressed transition-all"
+              >
+                {galleryLinkCopied === "link" ? (
+                  <Check size={16} />
+                ) : (
+                  <Link size={16} />
+                )}
+                {galleryLinkCopied === "link" ? "הועתק" : "העתק קישור"}
               </button>
             </div>
             <button
